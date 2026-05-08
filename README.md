@@ -118,13 +118,6 @@ continue cycle on `examples/buggy_aggregation.py`.
 v1 — Python only via debugpy. Multi-language adapters are designed-for but not
 shipped.
 
-## Related
-
-This repo is the working POC behind a proposed Warp ticket: *"First-class DAP
-debugger integration via MCP for agent code investigation."* Linking the repo
-in the ticket lets reviewers see the exact tool surface, run the integration
-test themselves, and verify end-to-end with their own debugger.
-
 ## License
 
 MIT — see [LICENSE](LICENSE).
