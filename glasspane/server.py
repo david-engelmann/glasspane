@@ -227,6 +227,7 @@ async def debug_terminate() -> dict:
 
 @mcp.resource("debug://session-state")
 async def resource_session_state() -> str:
+    """Return the current session state and stop information as JSON."""
     if _session is None:
         return '{"state": "no_session"}'
     return _json(
@@ -249,6 +250,7 @@ async def resource_session_state() -> str:
 
 @mcp.resource("debug://breakpoints")
 async def resource_breakpoints() -> str:
+    """Return the breakpoints recorded on the current session as JSON."""
     if _session is None:
         return '{"breakpoints": {}}'
     return _json({"breakpoints": _session.breakpoints})
@@ -256,6 +258,7 @@ async def resource_breakpoints() -> str:
 
 @mcp.resource("debug://output/stdout")
 async def resource_output_stdout() -> str:
+    """Return captured program stdout, or an empty string if no session is active."""
     if _session is None:
         return ""
     return "".join(_session.output_stdout)
@@ -263,6 +266,7 @@ async def resource_output_stdout() -> str:
 
 @mcp.resource("debug://output/stderr")
 async def resource_output_stderr() -> str:
+    """Return captured program stderr, or an empty string if no session is active."""
     if _session is None:
         return ""
     return "".join(_session.output_stderr)
@@ -278,6 +282,7 @@ def _json(value: Any) -> str:
 
 
 def main() -> None:
+    """Run the MCP server over stdio."""
     logging.basicConfig(level=logging.INFO)
     mcp.run(transport="stdio")
 

@@ -2,7 +2,7 @@
 
 `make_adders(n)` should return a list of n lambdas where `lambdas[i]`
 adds `i` to its argument. The buggy implementation uses `lambda x: x+i`
-which captures `i` by reference — every lambda sees the final value of
+which captures `i` by reference, so every lambda sees the final value of
 `i` after the loop completes.
 
 Run normally:

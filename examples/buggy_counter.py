@@ -18,7 +18,7 @@ class Counter:
 
     def __init__(self, start: int = 0) -> None:
         # BUG: stash the next-to-yield value, but increment BEFORE
-        # yielding instead of after — so the start value is never
+        # yielding instead of after, so the start value is never
         # returned.
         self._n = start
 

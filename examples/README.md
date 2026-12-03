@@ -66,4 +66,4 @@ These fixtures raise `RuntimeError` and exit 1. The message below is the last li
 | `buggy_state_machine.py` | A missing transition never reaches `done` | `RuntimeError: state machine did not reach \`done\` after 16 events` |
 | `buggy_strip_whitespace.py` | `str.strip(chars)` treats the argument as a character set | `RuntimeError: clean_label('  hello world  ') should be 'hello world'; got 'world'` |
 
-Some fixture docstrings still show older sample output that does not match these runs. The table above is the captured output.
+The table above is the captured output.

@@ -8,7 +8,7 @@ underestimates the page count.
 
 Run normally:
   $ python examples/buggy_floor_division.py
-  RuntimeError: page_count(7, 3) should be 3; got 2.3333333333333335 (or 2)
+  RuntimeError: page_count(7, 3) should be 3; got 2.3333333333333335
 """
 
 from __future__ import annotations

@@ -25,6 +25,8 @@ def _free_tcp_port() -> int:
 
 
 class DebugpyAdapter(Adapter):
+    """Start debugpy in listen mode and connect to it over a local TCP port."""
+
     def __init__(self, python_executable: str | None = None):
         self.python = python_executable or sys.executable
 

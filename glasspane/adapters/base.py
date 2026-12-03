@@ -13,6 +13,8 @@ class AdapterError(RuntimeError):
 
 @dataclass
 class AdapterSession:
+    """The process and DAP streams produced by a successful Adapter.launch."""
+
     process: asyncio.subprocess.Process
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter

@@ -1,12 +1,12 @@
 """Demo bug #7: wrong `key=` argument for sort over dicts.
 
 `sort_by_priority(items)` should sort by the `"priority"` field
-(ascending) but uses `key=lambda x: x["name"]` instead — sorting
+(ascending) but uses `key=lambda x: x["name"]` instead, sorting
 alphabetically by name. Test data verifies the priority order.
 
 Run normally:
   $ python examples/buggy_sort_key.py
-  RuntimeError: items not sorted by priority; got ['zulu', 'alpha', 'mike']
+  RuntimeError: items not sorted by priority; got ['alpha', 'mike', 'zulu']
 """
 
 from __future__ import annotations

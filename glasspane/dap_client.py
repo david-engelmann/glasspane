@@ -49,6 +49,8 @@ class DAPDisconnected(RuntimeError):
 
 
 class DAPClient:
+    """Async DAP JSON-RPC client over a pair of asyncio streams."""
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._reader = reader
         self._writer = writer
@@ -59,12 +61,15 @@ class DAPClient:
         self._closed = False
 
     def add_event_listener(self, listener: EventListener) -> None:
+        """Register a callback invoked for each DAP event."""
         self._event_listeners.append(listener)
 
     async def start(self) -> None:
+        """Start the background reader loop that dispatches responses and events."""
         self._reader_task = asyncio.create_task(self._read_loop(), name="dap-reader")
 
     async def request(self, command: str, arguments: dict | None = None) -> dict | None:
+        """Send one DAP request and wait for its matching response body."""
         if self._closed:
             raise DAPDisconnected("DAP client is closed")
         seq = self._next_seq
@@ -81,6 +86,7 @@ class DAPClient:
             self._pending.pop(seq, None)
 
     async def close(self) -> None:
+        """Stop the reader loop and fail any requests that are still in flight."""
         if self._closed:
             return
         self._closed = True
