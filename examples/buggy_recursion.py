@@ -5,7 +5,7 @@ Run from a debug session:
   - debug.launch
   - the program will iterate; on each call, debug.continue and watch `acc`
     via debug.evaluate. After two calls into `flatten`, `acc` carries values
-    from the previous call — the smoking gun for the mutable-default bug.
+    from the previous call, the smoking gun for the mutable-default bug.
 
 Run normally:
   $ python examples/buggy_recursion.py

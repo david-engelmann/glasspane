@@ -7,7 +7,7 @@ front (oldest).
 
 Run normally:
   $ python examples/buggy_lru_evict.py
-  RuntimeError: oldest key 'a' should be evicted; cache keys: ['a', 'b', 'c']
+  RuntimeError: oldest key 'a' should be evicted; cache keys: ['a', 'b', 'd']
 """
 
 from __future__ import annotations

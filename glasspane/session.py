@@ -1,4 +1,4 @@
-"""High-level debug session — orchestrates DAP handshake + tool surface.
+"""High-level debug session that orchestrates the DAP handshake and the tool surface.
 
 A `DebugSession` wraps:
   * an `Adapter` that knows how to spawn the DAP server
@@ -6,12 +6,12 @@ A `DebugSession` wraps:
   * the user-facing operations the MCP server tools call
 
 Lifecycle:
-  1. `start(...)` — spawn debugger, connect, send `initialize`,
+  1. `start(...)` spawns the debugger, connects, sends `initialize`,
      wait for `initialized` event, send breakpoints (none yet) + `configurationDone`
      and `launch`. Then the program runs until it hits a breakpoint or exits.
-  2. tool methods (`set_breakpoint`, `evaluate`, `stack_trace`, …) — each maps
+  2. tool methods (`set_breakpoint`, `evaluate`, `stack_trace`, and others) each map
      to one DAP request.
-  3. `terminate()` / `close()` — send `disconnect`, kill the subprocess if needed.
+  3. `terminate()` / `close()` send `disconnect` and kill the subprocess if needed.
 
 The session also accumulates state from DAP events so the MCP resource layer
 (`current-frame`, `breakpoints`, `output/...`, `session-state`) can be served
@@ -48,7 +48,7 @@ class StoppedInfo:
 
 
 class NoActiveSessionError(RuntimeError):
-    pass
+    """Raised when a session method is called before start or after the session ends."""
 
 
 class SessionNotPausedError(RuntimeError):
@@ -56,6 +56,8 @@ class SessionNotPausedError(RuntimeError):
 
 
 class DebugSession:
+    """Launch a program through an Adapter, then expose DAP operations as methods."""
+
     def __init__(self, adapter: Adapter | None = None):
         self.adapter: Adapter = adapter or DebugpyAdapter()
         self.client: DAPClient | None = None
@@ -83,6 +85,7 @@ class DebugSession:
         cwd: str | None = None,
         env: dict[str, str] | None = None,
     ) -> dict:
+        """Spawn the adapter, complete the DAP handshake, and start the program."""
         adapter_session = await self.adapter.launch(program, args=args, cwd=cwd, env=env)
         self._process = adapter_session.process
         self._launch_arguments = adapter_session.launch_arguments
@@ -113,14 +116,14 @@ class DebugSession:
         )
 
         # DAP handshake ordering with debugpy:
-        #   1. We send `launch` — debugpy starts setting up the debuggee but
+        #   1. We send `launch`. debugpy then starts setting up the debuggee but
         #      doesn't yet let it run. The `launch` response stays in flight
         #      until after `configurationDone`.
         #   2. debugpy emits `initialized` once it's ready for configuration
         #      (breakpoints, exception filters, …).
         #   3. We send `configurationDone`. *Now* the debuggee starts running
         #      and `launch` finally responds.
-        # If we await `launch` before `configurationDone` we deadlock — hence
+        # If we await `launch` before `configurationDone` we deadlock, hence
         # the fire-and-forget task.
         self._launch_task = asyncio.create_task(
             self.client.request(request_kind, self._launch_arguments),
@@ -131,7 +134,7 @@ class DebugSession:
         except asyncio.TimeoutError as exc:
             await self.close()
             raise RuntimeError(
-                "DAP adapter did not emit `initialized` within 10s — handshake failed"
+                "DAP adapter did not emit `initialized` within 10s, handshake failed"
             ) from exc
 
         await self.client.request("configurationDone")
@@ -142,6 +145,7 @@ class DebugSession:
         }
 
     async def terminate(self) -> dict:
+        """Disconnect the debugger, stop the program, and close the session."""
         self._require_active()
         try:
             await self.client.request("disconnect", {"terminateDebuggee": True})  # type: ignore[union-attr]
@@ -151,6 +155,7 @@ class DebugSession:
         return {"status": "terminated", "exit_code": self.exit_code}
 
     async def close(self) -> None:
+        """Close the DAP client and stop the adapter process if it is still running."""
         if self.client is not None:
             await self.client.close()
             self.client = None
@@ -170,6 +175,7 @@ class DebugSession:
     async def set_breakpoint(
         self, file: str, line: int, condition: str | None = None
     ) -> dict:
+        """Set or replace breakpoints in one source file and return the verified set."""
         self._require_active()
         existing = self.breakpoints.get(file, [])
         existing_specs = [
@@ -202,21 +208,27 @@ class DebugSession:
         return {"breakpoints": self.breakpoints[file]}
 
     async def list_breakpoints(self) -> dict:
+        """Return all breakpoints recorded on this session, grouped by source path."""
         return {"breakpoints": dict(self.breakpoints)}
 
     async def cont(self) -> dict:
+        """Resume the paused program until the next stop or exit."""
         return await self._issue_run_command("continue")
 
     async def step_over(self) -> dict:
+        """Step over the current source line."""
         return await self._issue_run_command("next")
 
     async def step_in(self) -> dict:
+        """Step into the next function call on the current line."""
         return await self._issue_run_command("stepIn")
 
     async def step_out(self) -> dict:
+        """Run until the current function returns, then pause in the caller."""
         return await self._issue_run_command("stepOut")
 
     async def pause(self) -> dict:
+        """Request that the running program pause."""
         self._require_active()
         thread_id = self._first_thread_id()
         await self.client.request("pause", {"threadId": thread_id})  # type: ignore[union-attr]
@@ -225,6 +237,7 @@ class DebugSession:
     async def evaluate(
         self, expression: str, frame_id: int | None = None, context: str = "repl"
     ) -> dict:
+        """Evaluate an expression in a paused frame and return the DAP result body."""
         self._require_paused()
         body = await self.client.request(  # type: ignore[union-attr]
             "evaluate",
@@ -233,17 +246,20 @@ class DebugSession:
         return body or {}
 
     async def stack_trace(self, thread_id: int | None = None) -> dict:
+        """Return the call stack of the paused thread."""
         self._require_paused()
         tid = thread_id if thread_id is not None else self._stopped_thread_id()
         body = await self.client.request("stackTrace", {"threadId": tid})  # type: ignore[union-attr]
         return body or {"stackFrames": []}
 
     async def scopes(self, frame_id: int) -> dict:
+        """Return the variable scopes for one stack frame."""
         self._require_paused()
         body = await self.client.request("scopes", {"frameId": frame_id})  # type: ignore[union-attr]
         return body or {"scopes": []}
 
     async def variables(self, variables_reference: int) -> dict:
+        """Expand one variable reference into its children."""
         self._require_paused()
         body = await self.client.request(  # type: ignore[union-attr]
             "variables", {"variablesReference": variables_reference}
@@ -251,6 +267,7 @@ class DebugSession:
         return body or {"variables": []}
 
     async def threads(self) -> dict:
+        """List the threads in the debuggee."""
         self._require_active()
         body = await self.client.request("threads")  # type: ignore[union-attr]
         return body or {"threads": []}

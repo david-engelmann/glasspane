@@ -4,7 +4,7 @@ Run from a debug session:
   - debug.set_breakpoint at line 39 (the `transitions[state]` lookup)
   - debug.launch
   - on each pause, debug.evaluate("state") and debug.evaluate("event")
-  - watch `state` cycle without ever reaching `done` — the agent should notice
+  - watch `state` cycle without ever reaching `done`, and the agent should notice
     the missing transition out of `processing` on the `complete` event.
 
 Run normally:

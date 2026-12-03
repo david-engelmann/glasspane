@@ -1,4 +1,4 @@
-"""Demo bug #14: `str.strip(chars)` misuse — strips wrong characters.
+"""Demo bug #14: `str.strip(chars)` misuse that strips wrong characters.
 
 `clean_label(raw)` should strip leading/trailing WHITESPACE from a
 label string. The buggy implementation passes a string argument to
@@ -7,7 +7,7 @@ includes ASCII letters in the cleanup set.
 
 Run normally:
   $ python examples/buggy_strip_whitespace.py
-  RuntimeError: clean_label('  hello world  ') should be 'hello world'; got 'o wor'
+  RuntimeError: clean_label('  hello world  ') should be 'hello world'; got 'world'
 """
 
 from __future__ import annotations

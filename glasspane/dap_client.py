@@ -12,10 +12,10 @@ Spec: https://microsoft.github.io/debug-adapter-protocol/specification
 This client speaks DAP over any pair of asyncio streams (TCP socket, subprocess
 stdio). It handles:
 
-  * sequencing — every request gets a fresh `seq`; responses are matched back
+  * sequencing, where every request gets a fresh `seq`; responses are matched back
     via `request_seq` and the matching Future is resolved.
-  * event dispatch — events arrive at any time; listeners receive (event_name, body).
-  * graceful shutdown — `close()` cancels the reader task and resolves any
+  * event dispatch, where events arrive at any time and listeners receive (event_name, body).
+  * graceful shutdown. `close()` cancels the reader task and resolves any
     in-flight requests with a `DAPDisconnected` error.
 
 The DAP protocol's message-level guarantees (ordering of responses, well-formed
@@ -49,6 +49,8 @@ class DAPDisconnected(RuntimeError):
 
 
 class DAPClient:
+    """Async DAP JSON-RPC client over a pair of asyncio streams."""
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self._reader = reader
         self._writer = writer
@@ -59,12 +61,15 @@ class DAPClient:
         self._closed = False
 
     def add_event_listener(self, listener: EventListener) -> None:
+        """Register a callback invoked for each DAP event."""
         self._event_listeners.append(listener)
 
     async def start(self) -> None:
+        """Start the background reader loop that dispatches responses and events."""
         self._reader_task = asyncio.create_task(self._read_loop(), name="dap-reader")
 
     async def request(self, command: str, arguments: dict | None = None) -> dict | None:
+        """Send one DAP request and wait for its matching response body."""
         if self._closed:
             raise DAPDisconnected("DAP client is closed")
         seq = self._next_seq
@@ -81,6 +86,7 @@ class DAPClient:
             self._pending.pop(seq, None)
 
     async def close(self) -> None:
+        """Stop the reader loop and fail any requests that are still in flight."""
         if self._closed:
             return
         self._closed = True
@@ -128,7 +134,7 @@ class DAPClient:
                 elif msg_type == "event":
                     await self._dispatch_event(message)
                 elif msg_type == "request":
-                    # Reverse requests (e.g. runInTerminal) — out of scope for v1.
+                    # Reverse requests (e.g. runInTerminal) are out of scope for v1.
                     logger.debug("DAP reverse request ignored: %s", message.get("command"))
                 else:
                     logger.warning("Unknown DAP message type: %r", message)

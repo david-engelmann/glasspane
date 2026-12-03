@@ -7,7 +7,7 @@ shared with the original.
 
 Run normally:
   $ python examples/buggy_shallow_copy.py
-  RuntimeError: original.tags mutated through snapshot; got [..., 'new']
+  RuntimeError: original.tags mutated through snapshot; got ['alpha', 'beta', 'new']
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 def snapshot(state: dict) -> dict:
     """Return an independent copy of `state` that won't share nested mutables."""
-    # BUG: `dict.copy()` is a shallow copy — top-level keys are
+    # BUG: `dict.copy()` is a shallow copy, so top-level keys are
     # duplicated but nested objects (lists, dicts) remain shared
     # references with the original.
     return state.copy()
