@@ -1,6 +1,6 @@
 # glasspane examples
 
-These Python programs each demonstrate one bug. Most of them print a failure and exit 1 when run directly. `inspect_aggregation.py` is the 30-second glasspane run from the [root README](../README.md). It launches `buggy_aggregation.py` under debugpy, pauses at the sum line, and prints the locals.
+These Python programs each demonstrate one bug. Most of them print a failure and exit 1 when run directly. `inspect_aggregation.py` is the 30-second glasspane run from the [root README](../README.md). It launches `buggy_aggregation.py` under debugpy, pauses at the sum line, and prints the locals. `inspect_lru_evict.py` steps over an overflowing cache put and prints the keys before and after. `inspect_late_binding.py` pauses after the adders are built and evaluates each one. The measured runs and wall-clock times also stand in [Inspecting a live program](../docs/inspecting-a-live-program.md).
 
 Install the package first, from the repository root.
 
@@ -20,6 +20,30 @@ orders = [{'id': 'A', 'value': 100}, {'id': 'B', 'value': 100}, {'id': 'C', 'val
 ```
 
 The script exits 0 after it continues the program and closes the session. The program under debug still takes the buggy path, so its own exit status is not the script's exit status.
+
+## inspect_lru_evict.py
+
+```console
+$ python examples/inspect_lru_evict.py
+paused at examples/buggy_lru_evict.py:45 (breakpoint)
+cache.keys() before put('d') = ['a', 'b', 'c']
+paused at examples/buggy_lru_evict.py:46 (step)
+cache.keys() after put('d') = ['a', 'b', 'd']
+```
+
+The script exits 0 after it continues the program and closes the session.
+
+## inspect_late_binding.py
+
+```console
+$ python examples/inspect_late_binding.py
+paused at examples/buggy_late_binding.py:28 (breakpoint)
+adders[0](10) = 12
+adders[1](10) = 12
+adders[2](10) = 12
+```
+
+The script prints the three evaluations, ends the debug session, and exits 0. It does not continue the fixture through the later `RuntimeError`.
 
 ## Fixtures
 

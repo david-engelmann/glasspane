@@ -1,6 +1,6 @@
 # glasspane docs
 
-This index describes the tools and resources the server exposes, how to point an MCP client at it, and how to run the tests. The first run with captured output stands in the [root README](../README.md). The [examples index](../examples/README.md) lists the fixtures.
+This index describes the tools and resources the server exposes, how to point an MCP client at it, and how to run the tests. The first run with captured output stands in the [root README](../README.md). [Inspecting a live program](inspecting-a-live-program.md) is a short talking point that states the problem, why a debugger session matters for an MCP client, how `DebugSession` works, and measured inspect runs with captured output. The [examples index](../examples/README.md) lists the fixtures and the inspect scripts.
 
 ## Layout
 

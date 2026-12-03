@@ -58,7 +58,7 @@ These tools each cover a different part of an agent run.
 
 ## Documentation
 
-The [docs index](docs/README.md) describes the tools, the resources, the stdio server, and how to run the tests. The [examples index](examples/README.md) lists every fixture and the inspect script.
+The [docs index](docs/README.md) describes the tools, the resources, the stdio server, and how to run the tests. [Inspecting a live program](docs/inspecting-a-live-program.md) walks through the problem, the mechanism, and measured inspect runs. The [examples index](examples/README.md) lists every fixture and the inspect scripts.
 
 ## License
 
