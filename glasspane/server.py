@@ -4,7 +4,7 @@ Wire it up in `~/.warp/.mcp.json` (or any MCP client config) like:
 
     {
       "glasspane": {
-        "command": "/Users/david/personal/glasspane/.venv/bin/python",
+        "command": "/path/to/glasspane/.venv/bin/python",
         "args": ["-m", "glasspane.server"]
       }
     }

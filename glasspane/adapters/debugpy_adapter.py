@@ -1,4 +1,4 @@
-"""debugpy adapter — spawn the Python debugger and connect over TCP.
+"""debugpy adapter that spawns the Python debugger and connects over TCP.
 
 debugpy's `--listen` mode boots a DAP server on a TCP port, blocks waiting for
 a client to connect (`--wait-for-client`), and then runs the user's program
@@ -54,7 +54,7 @@ class DebugpyAdapter(Adapter):
         )
         reader, writer = await self._connect_with_retry(port, process)
         # In `--listen` mode, debugpy embeds itself in the same Python process
-        # as the program-under-debug — so it's "already attached" before any
+        # as the program-under-debug, so it's "already attached" before any
         # DAP client shows up. We send `attach` (not `launch`) on the wire;
         # that's what debugpy expects in this topology.
         attach_arguments = {

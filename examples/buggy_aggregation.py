@@ -2,15 +2,15 @@
 
 Run from a debug session:
   - debug.launch with this file's absolute path
-  - debug.set_breakpoint at line 26 (the `total = sum(filtered)` line)
+  - debug.set_breakpoint at line 27 (the `total = sum(...)` line)
   - debug.continue
   - when paused, debug.evaluate("filtered") and debug.evaluate("orders")
   - the agent should notice `filtered` is empty even though `orders` is not,
-    then look at the filter predicate on line 24
+    then look at the filter predicate on line 26
 
 Run normally to see the bug surface as wrong output:
   $ python examples/buggy_aggregation.py
-  Expected total: 250
+  Expected total: 200
   Got: 0
 """
 

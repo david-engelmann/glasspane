@@ -1,4 +1,4 @@
-"""High-level debug session — orchestrates DAP handshake + tool surface.
+"""High-level debug session that orchestrates the DAP handshake and the tool surface.
 
 A `DebugSession` wraps:
   * an `Adapter` that knows how to spawn the DAP server
@@ -6,12 +6,12 @@ A `DebugSession` wraps:
   * the user-facing operations the MCP server tools call
 
 Lifecycle:
-  1. `start(...)` — spawn debugger, connect, send `initialize`,
+  1. `start(...)` spawns the debugger, connects, sends `initialize`,
      wait for `initialized` event, send breakpoints (none yet) + `configurationDone`
      and `launch`. Then the program runs until it hits a breakpoint or exits.
-  2. tool methods (`set_breakpoint`, `evaluate`, `stack_trace`, …) — each maps
+  2. tool methods (`set_breakpoint`, `evaluate`, `stack_trace`, and others) each map
      to one DAP request.
-  3. `terminate()` / `close()` — send `disconnect`, kill the subprocess if needed.
+  3. `terminate()` / `close()` send `disconnect` and kill the subprocess if needed.
 
 The session also accumulates state from DAP events so the MCP resource layer
 (`current-frame`, `breakpoints`, `output/...`, `session-state`) can be served
@@ -113,14 +113,14 @@ class DebugSession:
         )
 
         # DAP handshake ordering with debugpy:
-        #   1. We send `launch` — debugpy starts setting up the debuggee but
+        #   1. We send `launch`. debugpy then starts setting up the debuggee but
         #      doesn't yet let it run. The `launch` response stays in flight
         #      until after `configurationDone`.
         #   2. debugpy emits `initialized` once it's ready for configuration
         #      (breakpoints, exception filters, …).
         #   3. We send `configurationDone`. *Now* the debuggee starts running
         #      and `launch` finally responds.
-        # If we await `launch` before `configurationDone` we deadlock — hence
+        # If we await `launch` before `configurationDone` we deadlock, hence
         # the fire-and-forget task.
         self._launch_task = asyncio.create_task(
             self.client.request(request_kind, self._launch_arguments),
@@ -131,7 +131,7 @@ class DebugSession:
         except asyncio.TimeoutError as exc:
             await self.close()
             raise RuntimeError(
-                "DAP adapter did not emit `initialized` within 10s — handshake failed"
+                "DAP adapter did not emit `initialized` within 10s, handshake failed"
             ) from exc
 
         await self.client.request("configurationDone")

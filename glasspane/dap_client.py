@@ -12,10 +12,10 @@ Spec: https://microsoft.github.io/debug-adapter-protocol/specification
 This client speaks DAP over any pair of asyncio streams (TCP socket, subprocess
 stdio). It handles:
 
-  * sequencing — every request gets a fresh `seq`; responses are matched back
+  * sequencing, where every request gets a fresh `seq`; responses are matched back
     via `request_seq` and the matching Future is resolved.
-  * event dispatch — events arrive at any time; listeners receive (event_name, body).
-  * graceful shutdown — `close()` cancels the reader task and resolves any
+  * event dispatch, where events arrive at any time and listeners receive (event_name, body).
+  * graceful shutdown. `close()` cancels the reader task and resolves any
     in-flight requests with a `DAPDisconnected` error.
 
 The DAP protocol's message-level guarantees (ordering of responses, well-formed
@@ -128,7 +128,7 @@ class DAPClient:
                 elif msg_type == "event":
                     await self._dispatch_event(message)
                 elif msg_type == "request":
-                    # Reverse requests (e.g. runInTerminal) — out of scope for v1.
+                    # Reverse requests (e.g. runInTerminal) are out of scope for v1.
                     logger.debug("DAP reverse request ignored: %s", message.get("command"))
                 else:
                     logger.warning("Unknown DAP message type: %r", message)

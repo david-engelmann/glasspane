@@ -24,7 +24,7 @@ class Adapter(ABC):
 
     Implementations vary in whether they:
       * spawn the program-under-debug as a child of the DAP server
-        (the `launch` request model — debugpy works this way), or
+        (the `launch` request model, and debugpy works this way), or
       * attach to an already-running process (the `attach` model).
 
     For v1 we only support the `launch` model.

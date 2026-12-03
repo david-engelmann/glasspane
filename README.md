@@ -1,123 +1,65 @@
 # glasspane
 
-> A pane through which an AI agent can see into a running program.
+glasspane is a Model Context Protocol server that exposes Debug Adapter Protocol operations as tools so an MCP client can launch a program under a debugger, set breakpoints, step, and evaluate expressions in the current scope.
 
-A **Debug Adapter Protocol ↔ Model Context Protocol** bridge. Lets MCP-aware
-agents (Warp, Cursor, Claude Desktop, …) drive a real debugger — set
-breakpoints, step through code, evaluate expressions in scope — instead of
-guessing at runtime state.
+## Run it in 30 seconds
 
-Today's coding agents debug by adding `print` statements, running, reading
-output, repeating. This is slow, low-fidelity, and loses information at every
-step. With this server, an agent can:
+From a clone, create a virtualenv and install the package with its development extras.
 
-- Set a breakpoint at the line of a failing assertion
-- Launch the failing test under the debugger
-- When it pauses, evaluate any local variable in the frame
-- Step into the suspicious function call
-- Find the root cause in seconds rather than print-rounds
-
-#### Tools
-
-| Tool | DAP request | Purpose |
-|---|---|---|
-| `debug_launch(program, args, cwd, env)` | `launch` | Start a Python program under debugpy |
-| `debug_set_breakpoint(file, line, condition?)` | `setBreakpoints` | Place a breakpoint, optionally conditional |
-| `debug_list_breakpoints()` | (cached) | All breakpoints set this session |
-| `debug_continue()` | `continue` | Resume execution |
-| `debug_step_over()` / `step_in()` / `step_out()` | `next`/`stepIn`/`stepOut` | Single-step |
-| `debug_pause()` | `pause` | Asynchronously pause running execution |
-| `debug_evaluate(expression, frame_id?)` | `evaluate` | Evaluate an expression in scope |
-| `debug_stack_trace(thread_id?)` | `stackTrace` | Call stack of paused thread |
-| `debug_scopes(frame_id)` | `scopes` | Locals/globals/closure for a frame |
-| `debug_variables(variables_reference)` | `variables` | Expand a variable reference |
-| `debug_threads()` | `threads` | List running threads |
-| `debug_terminate()` | `disconnect` | End the debug session |
-
-#### Resources
-
-- `debug://session-state` — running / paused / terminated, plus `stopped` info
-- `debug://breakpoints` — all breakpoints, grouped by source
-- `debug://output/stdout` — captured program stdout
-- `debug://output/stderr` — captured program stderr
-
-#### Architecture
-
-```
-┌────────────────┐         ┌─────────────────────┐         ┌──────────────┐
-│  Agent         │  MCP    │  glasspane       │   DAP   │  debugpy     │
-│  (Warp / etc)  │◄───────►│  (FastMCP server)   │◄───────►│  (Python)    │
-└────────────────┘         └─────────────────────┘         └──────────────┘
-```
-
-The bridge is language-agnostic at the architectural layer. v1 ships a
-`DebugpyAdapter`; later adapters target `lldb-dap` (C/C++/Rust),
-`vscode-js-debug` (JS/TS), `delve` (Go), JDB, etc.
-
-## Setup
-
-```bash
-cd /Users/david/personal/glasspane
+```sh
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e '.[dev]'
 ```
 
-## Running
+The examples directory ships a Python program that reports the wrong total because a filter uses `>` where `>=` was meant. Running it without a debugger shows the wrong result.
 
-### Standalone
-
-```bash
-python -m glasspane.server
+```console
+$ python examples/buggy_aggregation.py
+Expected total: 200
+Got: 0
 ```
 
-The server speaks MCP over stdio. Pair it with any MCP client.
+The inspect script starts that same program under debugpy, pauses at the line that sums the filtered orders, and prints the locals.
 
-### In Warp (`~/.warp/.mcp.json`)
-
-```json
-{
-  "glasspane": {
-    "command": "/Users/david/personal/glasspane/.venv/bin/python",
-    "args": ["-m", "glasspane.server"]
-  }
-}
+```console
+$ python examples/inspect_aggregation.py
+paused at examples/buggy_aggregation.py:27 (breakpoint)
+filtered = []
+orders = [{'id': 'A', 'value': 100}, {'id': 'B', 'value': 100}, {'id': 'C', 'value': 50}]
 ```
 
-### Smoke test against an example bug
+`filtered` is empty even though `orders` holds three items. The predicate on line 26 keeps only values strictly above 100, and every qualifying order in the fixture is priced at 100.
 
-```bash
-# Run normally to see the bug:
-python examples/buggy_aggregation.py
-# Expected total: 250
-# Got: 0
+The [examples index](examples/README.md) lists the other bug fixtures and how each one fails when run directly.
 
-# Then ask an agent: "Use glasspane to find the bug in
-# examples/buggy_aggregation.py and explain it." The agent should:
-#   1. debug_launch the file
-#   2. debug_set_breakpoint at line 27 (`total = sum(...)`)
-#   3. debug_continue
-#   4. debug_evaluate("filtered") -> []
-#   5. debug_evaluate("orders")    -> [{value: 100}, ...]
-#   6. notice the > vs >= mismatch on line 25
-```
+To point an MCP client at the stdio server, run `python -m glasspane.server`. A sample client entry and the current import constraint are in the [docs index](docs/README.md).
 
-## Tests
+## What it covers and what it does not
 
-```bash
-pytest                              # unit + integration tests
-pytest -k 'not integration'         # unit only (no debugpy spawn)
-```
+| glasspane does | glasspane does not |
+| --- | --- |
+| Speak MCP over stdio and map each tool to one DAP request | Debug a language other than Python in this tree (only the debugpy adapter is shipped) |
+| Launch a Python program under debugpy, set breakpoints, step, pause, and evaluate expressions | Attach to a process that is already running |
+| Expose session state, breakpoints, and captured stdout and stderr as MCP resources | Run more than one debug session at a time |
+| Keep later language adapters behind the Adapter interface | Ship lldb, JavaScript, Go, or JDB adapters |
 
-The unit tests stub the DAP transport with in-memory streams. The integration
-test spawns a real `debugpy` subprocess and runs through a paused → evaluate →
-continue cycle on `examples/buggy_aggregation.py`.
+The inspect script and the `DebugSession` API use debugpy directly. They do not import the stdio server module.
 
-## Status
+## Related tools
 
-v1 — Python only via debugpy. Multi-language adapters are designed-for but not
-shipped.
+These tools each cover a different part of an agent run.
+
+| Tool | What it covers |
+| --- | --- |
+| [paperproof](https://github.com/david-engelmann/paperproof) | Recomputes the claims in an agent's work report from the evidence the report cites |
+| [flighttape](https://github.com/david-engelmann/flighttape) | Records every agent run as one tape of events, tool calls, diffs, spend, timings, and outcome |
+| [recognitio](https://github.com/david-engelmann/recognitio) | Pulls a pull request or commit range into one verified review packet |
+
+## Documentation
+
+The [docs index](docs/README.md) describes the tools, the resources, the stdio server, and how to run the tests. The [examples index](examples/README.md) lists every fixture and the inspect script.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
