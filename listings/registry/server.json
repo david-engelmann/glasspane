@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.david-engelmann/glasspane",
+  "title": "glasspane: DAP-to-MCP live debugger bridge",
+  "description": "Real breakpoints, stepping, stack frames, and variable inspection for AI coding agents via debugpy, lldb-dap, and delve.",
+  "version": "0.2.1",
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/david-engelmann/glasspane"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/david-engelmann/glasspane/main/assets/icon-400.png",
+      "mimeType": "image/png",
+      "sizes": ["400x400"]
+    },
+    {
+      "src": "https://raw.githubusercontent.com/david-engelmann/glasspane/main/assets/icon-48.png",
+      "mimeType": "image/png",
+      "sizes": ["48x48"]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/david-engelmann/glasspane-mcp:v0.2.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

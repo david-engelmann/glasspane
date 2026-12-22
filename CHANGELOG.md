@@ -4,6 +4,28 @@ All notable changes to `glasspane` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-22
+
+### Added
+- **Agent plugin manifests & skill**: `plugin.json`, `.claude-plugin/plugin.json`,
+  `.cursor-plugin/plugin.json`, `.codex-plugin/plugin.json`,
+  `gemini-extension.json`, `gemini-extension.md`, and
+  `skills/glasspane-debugging/SKILL.md`.
+- **OCI container & MCP Registry publishing**: `Dockerfile` (Python 3.12 +
+  `debugpy` + `lldb-dap`), `ghcr-publish` job in `release.yml`,
+  `listings/registry/server.json`, and
+  `.github/workflows/publish-mcp-registry.yml` (GitHub OIDC).
+- **Docs & fixture index**: `examples/README.md` cataloging all 16 fixtures and
+  `docs/privacy.html` deployed with GitHub Pages.
+
+### Changed
+- Isolated macOS advisory runs into `.github/workflows/macos-advisory.yml` so
+  hosted macOS queue cancellations never mark CI or Release red.
+- Updated `lldb-dap` and `delve` status to **Verified (macOS + Linux CI)**
+  after green Ubuntu CI runs.
+- Upgraded GitHub Actions (`checkout` v7, `setup-python` v7, `setup-go` v7,
+  `download-artifact` v8, `upload-pages-artifact` v5.0.1).
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

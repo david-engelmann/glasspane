@@ -1,0 +1,39 @@
+{
+  "name": "glasspane",
+  "version": "0.2.1",
+  "description": "DAP-to-MCP bridge giving coding agents real breakpoints, stepping, stack frames, and variable inspection across Python (debugpy), C (lldb-dap), and Go (delve).",
+  "author": {
+    "name": "david-engelmann",
+    "url": "https://github.com/david-engelmann"
+  },
+  "homepage": "https://david-engelmann.github.io/glasspane/",
+  "repository": "https://github.com/david-engelmann/glasspane",
+  "license": "MIT",
+  "keywords": ["dap", "debug-adapter-protocol", "debugger", "mcp", "debugpy", "lldb-dap", "delve", "ai-agents"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "glasspane": {
+      "command": "glasspane",
+      "args": []
+    }
+  },
+  "interface": {
+    "displayName": "glasspane",
+    "shortDescription": "Real debugger breakpoints, stepping, and locals inspection over MCP",
+    "longDescription": "Connects coding agents to real Debug Adapter Protocol servers (Python debugpy, C lldb-dap, Go delve) with workspace scoping (--allowed-root), watch-mode evaluation defaults, per-request timeouts, bounded output buffers, and POSIX process-group cleanup.",
+    "developerName": "david-engelmann",
+    "category": "Developer Tools",
+    "capabilities": ["Read"],
+    "websiteURL": "https://david-engelmann.github.io/glasspane/",
+    "privacyPolicyURL": "https://david-engelmann.github.io/glasspane/privacy.html",
+    "termsOfServiceURL": "https://david-engelmann.github.io/glasspane/privacy.html#terms-of-use",
+    "defaultPrompt": [
+      "Debug examples/buggy_aggregation.py with glasspane and explain why filtered is empty",
+      "Run glasspane doctor to see which DAP adapters are installed locally",
+      "Set a breakpoint at line 26 and inspect locals without modifying the source file"
+    ],
+    "composerIcon": "./assets/icon-400.png",
+    "logo": "./assets/icon-400.png",
+    "screenshots": ["./assets/social-card.png"]
+  }
+}

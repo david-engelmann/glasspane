@@ -3,6 +3,7 @@
 > A pane through which an AI agent can see into a running program.
 
 [![CI](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/david-engelmann/glasspane)](https://github.com/david-engelmann/glasspane/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-github%20pages-2dd4bf)](https://david-engelmann.github.io/glasspane/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -75,11 +76,7 @@ to `o["value"] > threshold` instead of `>=` on line 25. For pure,
 side-effect-free inspection, use `debug_scopes` + `debug_variables` instead of
 `debug_evaluate`.
 
-Other included fixtures:
-- [`examples/buggy_recursion.py`](examples/buggy_recursion.py) — mutable default argument across recursive calls
-- [`examples/buggy_state_machine.py`](examples/buggy_state_machine.py) — missing `complete` → `done` transition
-- [`examples/buggy_total.c`](examples/buggy_total.c) — off-by-one loop verified live with `lldb-dap`
-- [`examples/buggy_total.go`](examples/buggy_total.go) — off-by-one loop verified live with `delve` (`dlv dap`)
+See [`examples/README.md`](examples/README.md) for all 16 fixtures across Python (14 `buggy_*.py`), C (`buggy_total.c`), and Go (`buggy_total.go`).
 
 ---
 
@@ -89,9 +86,9 @@ Only adapters with passing end-to-end integration tests are marked **Verified**.
 
 | Language / Runtime | Adapter | Transport | Status | Tested With |
 |---|---|---|---|---|
-| **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified** | `tests/test_debugpy_integration.py` (macOS Python 3.14, `debugpy` 1.8.20) |
-| **C** | `lldb-dap` | stdio | **Verified (macOS)** | `tests/test_lldb_integration.py` (Xcode 16.4 `lldb-dap`, `cc -g -O0`) |
-| **Go** | `delve` (`dlv dap --client-addr`) | 1-shot loopback | **Verified** | `tests/test_dlv_integration.py` (macOS Go 1.27.3, `dlv` 1.28.0) |
+| **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified (macOS + Linux CI)** | `tests/test_debugpy_integration.py` (Python 3.10–3.13 Ubuntu CI; macOS 3.14) |
+| **C** | `lldb-dap` | stdio | **Verified (macOS + Linux CI)** | `tests/test_lldb_integration.py` (Ubuntu `clang`/`lldb` CI; macOS Xcode 16.4) |
+| **Go** | `delve` (`dlv dap --client-addr`) | 1-shot loopback | **Verified (macOS + Linux CI)** | `tests/test_dlv_integration.py` (Ubuntu CI; macOS Go 1.27.3, `dlv` 1.28.0) |
 | C++ / Rust | `lldb-dap` | stdio | Untested | Same `lldb-dap` adapter; no integration test run yet |
 | Node.js / TypeScript | `vscode-js-debug` | — | Planned | Not implemented |
 
@@ -118,6 +115,9 @@ pip install -e '.[dev]'
 
 # Or install the package from Git
 pip install git+https://github.com/david-engelmann/glasspane.git
+
+# Or pull the OCI image (includes debugpy + lldb-dap)
+docker pull ghcr.io/david-engelmann/glasspane-mcp:latest
 ```
 
 Requires Python `>=3.10`. `debugpy` is installed automatically; `lldb-dap`

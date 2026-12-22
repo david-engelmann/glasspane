@@ -1,6 +1,6 @@
 [project]
 name = "glasspane"
-version = "0.2.0"
+version = "0.2.1"
 description = "A pane through which an AI agent can see into a running program. DAP-MCP bridge for real breakpoints, stepping, stack frames, and variable inspection."
 authors = [{name = "David Engelmann"}]
 readme = "README.md"
