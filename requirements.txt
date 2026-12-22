@@ -1,4 +1,4 @@
-mcp[cli]>=1.2.0
+# Runtime dependencies are defined in pyproject.toml.
+# Prefer: pip install -e '.[dev]'
+mcp[cli]>=1.30.0,<2
 debugpy>=1.8.0
-pytest>=8.0
-pytest-asyncio>=0.23
