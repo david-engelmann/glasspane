@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>glasspane — DAP ↔ MCP bridge for AI coding agents</title>
+  <meta name="description" content="A pane through which an AI agent can see into a running program. Real breakpoints, stepping, stack frames, and variable inspection over MCP." />
+  <meta property="og:title" content="glasspane — Real debugger access for AI agents" />
+  <meta property="og:description" content="DAP↔MCP bridge for Python (debugpy), C (lldb-dap), and Go (delve). Stop debugging with print() loops." />
+  <meta property="og:image" content="https://david-engelmann.github.io/glasspane/assets/social-card.png" />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://david-engelmann.github.io/glasspane/assets/social-card.png" />
+  <link rel="icon" href="assets/icon-48.png" type="image/png" />
+  <style>
+    :root {
+      --bg: #090d16;
+      --panel: #0f172a;
+      --panel-2: #162036;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --teal: #2dd4bf;
+      --sky: #38bdf8;
+      --violet: #a78bfa;
+      --coral: #f43f5e;
+      --green: #4ade80;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(900px 420px at 85% -5%, rgba(45, 212, 191, 0.14), transparent 60%),
+        radial-gradient(600px 360px at 10% 10%, rgba(244, 63, 94, 0.08), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 36px 20px 72px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 56px; }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--text); font-weight: 700; font-size: 1.15rem; }
+    .brand img { width: 34px; height: 34px; border-radius: 8px; }
+    nav { display: flex; gap: 18px; flex-wrap: wrap; }
+    nav a { color: var(--muted); text-decoration: none; font-size: 0.92rem; }
+    nav a:hover { color: var(--teal); }
+    .hero h1 { font-size: clamp(2.1rem, 4.5vw, 3.2rem); line-height: 1.1; margin: 0 0 18px; letter-spacing: -0.02em; }
+    .hero p { font-size: 1.12rem; color: var(--muted); max-width: 660px; margin: 0 0 28px; }
+    .cta { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 36px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border-radius: 10px; font-weight: 600; font-size: 0.94rem;
+      text-decoration: none; border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    }
+    .btn.primary { background: var(--teal); color: #041016; border-color: var(--teal); }
+    .btn:hover { transform: translateY(-1px); }
+    .demo-frame {
+      border-radius: 14px; border: 1px solid var(--border); background: var(--panel);
+      overflow: hidden; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    }
+    .demo-bar {
+      display: flex; align-items: center; gap: 8px; padding: 11px 16px;
+      background: var(--panel-2); border-bottom: 1px solid var(--border); font-size: 0.84rem; color: var(--muted);
+    }
+    .dot { width: 11px; height: 11px; border-radius: 50%; }
+    .demo-frame img { display: block; width: 100%; height: auto; }
+    section { margin-top: 64px; }
+    h2 { font-size: 1.45rem; margin: 0 0 14px; letter-spacing: -0.01em; }
+    .sub { color: var(--muted); margin: 0 0 20px; }
+    table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); font-size: 0.92rem; }
+    th { background: var(--panel-2); color: var(--muted); font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
+    .b-ok { background: rgba(74, 222, 128, 0.14); color: var(--green); }
+    .b-mac { background: rgba(56, 189, 248, 0.14); color: var(--sky); }
+    .b-plan { background: rgba(148, 163, 184, 0.12); color: var(--muted); }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .tab {
+      cursor: pointer; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel); color: var(--muted); font: inherit; font-size: 0.88rem; font-weight: 600;
+    }
+    .tab.active { background: var(--panel-2); color: var(--teal); border-color: rgba(45, 212, 191, 0.45); }
+    pre {
+      margin: 0; padding: 18px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--panel); color: #e2e8f0; overflow-x: auto; font-size: 0.86rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .card { padding: 20px; border-radius: 12px; border: 1px solid var(--border); background: var(--panel); }
+    .card h3 { margin: 0 0 8px; font-size: 1rem; color: var(--teal); }
+    .card p { margin: 0; font-size: 0.92rem; color: var(--muted); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; color: var(--teal); }
+    footer { margin-top: 72px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.88rem; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    footer a { color: var(--muted); text-decoration: none; }
+    footer a:hover { color: var(--teal); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <img src="assets/icon-48.png" alt="glasspane icon" />
+        <span>glasspane</span>
+      </a>
+      <nav>
+        <a href="#adapters">Adapters</a>
+        <a href="#setup">Setup</a>
+        <a href="#safety">Safety</a>
+        <a href="https://github.com/david-engelmann/glasspane/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="https://github.com/david-engelmann/glasspane">GitHub</a>
+      </nav>
+    </header>
+
+    <div class="hero">
+      <h1>Stop letting coding agents debug with <code>print()</code>.</h1>
+      <p>
+        <strong>glasspane</strong> is a DAP&nbsp;&harr;&nbsp;MCP bridge that lets
+        Claude Code, Codex, Cursor, and Warp set real breakpoints, step through
+        code, read stack frames and locals, and terminate cleanly — with zero
+        temporary edits to your source files.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/david-engelmann/glasspane">View on GitHub</a>
+        <a class="btn" href="#setup">Configure MCP Client</a>
+        <a class="btn" href="https://github.com/david-engelmann/glasspane/releases">Releases</a>
+      </div>
+
+      <div class="demo-frame">
+        <div class="demo-bar">
+          <span class="dot" style="background:#f43f5e"></span>
+          <span class="dot" style="background:#facc15"></span>
+          <span class="dot" style="background:#22c55e"></span>
+          <span style="margin-left:8px">live recording — examples/buggy_aggregation.py</span>
+        </div>
+        <img src="assets/demo.gif" alt="Live terminal recording of glasspane catching the off-by-one filter bug in buggy_aggregation.py" />
+      </div>
+    </div>
+
+    <section id="adapters">
+      <h2>Verified Adapter Matrix</h2>
+      <p class="sub">Only adapters with passing end-to-end integration tests are marked verified.</p>
+      <table>
+        <thead>
+          <tr><th>Language</th><th>Adapter</th><th>Transport</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Python</strong></td><td><code>debugpy</code> (<code>python -m debugpy.adapter</code>)</td><td>stdio</td><td><span class="badge b-ok">Verified</span></td></tr>
+          <tr><td><strong>C</strong></td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-mac">Verified (macOS)</span></td></tr>
+          <tr><td><strong>Go</strong></td><td><code>delve</code> (<code>dlv dap --client-addr</code>)</td><td>1-shot loopback</td><td><span class="badge b-ok">Verified</span></td></tr>
+          <tr><td>C++ / Rust</td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-plan">Untested</span></td></tr>
+          <tr><td>Node.js / TS</td><td><code>vscode-js-debug</code></td><td>&mdash;</td><td><span class="badge b-plan">Planned</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="setup">
+      <h2>Quick Start &amp; Client Config</h2>
+      <p class="sub">Install from GitHub, check local adapters with <code>glasspane doctor</code>, then pick your client:</p>
+      <div class="tabs" role="tablist">
+        <button class="tab active" onclick="showTab('install', this)">Install</button>
+        <button class="tab" onclick="showTab('claude', this)">Claude Code</button>
+        <button class="tab" onclick="showTab('codex', this)">Codex</button>
+        <button class="tab" onclick="showTab('cursor', this)">Cursor</button>
+        <button class="tab" onclick="showTab('warp', this)">Warp</button>
+      </div>
+      <pre id="snippet"></pre>
+    </section>
+
+    <section id="safety">
+      <h2>Built-In Safety Boundaries</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Workspace Scoping</h3>
+          <p><code>--allowed-root</code> restricts launch targets, <code>cwd</code>, and breakpoint paths after symlink resolution. Regular-file and directory checks are always on.</p>
+        </div>
+        <div class="card">
+          <h3>Safer Expression Evaluation</h3>
+          <p><code>debug_evaluate</code> defaults to <code>context="watch"</code> (rejecting Python assignments). Full <code>repl</code> statements require explicit <code>--allow-repl</code>. Every tool declares MCP <code>ToolAnnotations</code>.</p>
+        </div>
+        <div class="card">
+          <h3>Clean Teardown &amp; Timeouts</h3>
+          <p>Dedicated POSIX process groups reaped on errors, timeouts, and server shutdown. Per-request DAP timeouts, <code>16 MiB</code> frame caps, and drained bounded output buffers.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>MIT License &middot; glasspane</span>
+      <span>
+        <a href="https://github.com/david-engelmann/glasspane/blob/main/SECURITY.md">Security</a>
+        &middot;
+        <a href="https://github.com/david-engelmann/glasspane/blob/main/CONTRIBUTING.md">Contributing</a>
+        &middot;
+        <a href="https://github.com/david-engelmann/glasspane/issues">Issues</a>
+      </span>
+    </footer>
+  </div>
+
+  <script>
+    const SNIPPETS = {
+      install: `pip install git+https://github.com/david-engelmann/glasspane.git
+glasspane doctor
+glasspane mcp-config --client claude-code --allowed-root /path/to/repo`,
+      claude: `claude mcp add glasspane -- /path/to/.venv/bin/python -m glasspane.server --allowed-root /path/to/repo`,
+      codex: `[mcp_servers.glasspane]
+command = "/path/to/.venv/bin/python"
+args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]`,
+      cursor: `{
+  "mcpServers": {
+    "glasspane": {
+      "command": "/path/to/.venv/bin/python",
+      "args": ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
+    }
+  }
+}`,
+      warp: `{
+  "glasspane": {
+    "command": "/path/to/.venv/bin/python",
+    "args": ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
+  }
+}`
+    };
+    const el = document.getElementById("snippet");
+    function showTab(key, btn) {
+      el.textContent = SNIPPETS[key];
+      document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+    }
+    showTab("install", document.querySelector(".tab.active"));
+  </script>
+</body>
+</html>

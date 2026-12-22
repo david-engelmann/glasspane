@@ -1,0 +1,23 @@
+name: Adapter request
+description: Propose or volunteer an end-to-end verified DAP adapter.
+labels: ["enhancement"]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language / Runtime & DAP Adapter
+      placeholder: "e.g. Node.js/TS (vscode-js-debug), Rust (codelldb / lldb-dap)"
+    validations:
+      required: true
+  - type: input
+    id: transport
+    attributes:
+      label: Transport
+      placeholder: "stdio or loopback TCP"
+  - type: textarea
+    id: details
+    attributes:
+      label: Details & fixture idea
+      placeholder: Minimal buggy fixture and how to run the adapter headless in CI.
+    validations:
+      required: true

@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a crash, hang, leak, or unexpected DAP/MCP behavior.
+labels: ["bug"]
+body:
+  - type: input
+    id: adapter
+    attributes:
+      label: Adapter & Runtime
+      placeholder: "e.g. debugpy 1.8.20 (Python 3.12), lldb-dap (Xcode 16.4), dlv 1.28.0"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `glasspane doctor`
+      render: text
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      placeholder: Exact MCP tool calls or minimal script that reproduces the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
