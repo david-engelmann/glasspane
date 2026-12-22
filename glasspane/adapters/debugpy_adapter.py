@@ -1,30 +1,37 @@
-"""debugpy adapter — spawn the Python debugger and connect over TCP.
+"""debugpy adapter — spawn `python -m debugpy.adapter` and speak DAP over stdio.
 
-debugpy's `--listen` mode boots a DAP server on a TCP port, blocks waiting for
-a client to connect (`--wait-for-client`), and then runs the user's program
-under it. We pick a free ephemeral port, spawn debugpy on it, and connect.
+Unlike `debugpy --listen` (which opens a loopback TCP socket and expects an
+`attach` request where `stopOnEntry` is ignored), `debugpy.adapter` speaks
+standard DAP over stdin/stdout, supports real `launch` requests with working
+`stopOnEntry`, and avoids binding any listening socket.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
-import socket
 import sys
 
-from .base import Adapter, AdapterError, AdapterSession
+from ..security import DEFAULT_MAX_OUTPUT_BYTES, BoundedOutputBuffer
+from .base import (
+    Adapter,
+    AdapterError,
+    AdapterSession,
+    cancel_tasks,
+    drain_stream,
+    terminate_process_group,
+)
 
-_CONNECT_RETRY_INTERVAL = 0.1
-_CONNECT_RETRY_LIMIT = 50  # 5s total
 
-
-def _free_tcp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def debugpy_installed() -> bool:
+    return importlib.util.find_spec("debugpy") is not None
 
 
 class DebugpyAdapter(Adapter):
+    adapter_id = "debugpy"
+    display_name = "Python (debugpy)"
+
     def __init__(self, python_executable: str | None = None):
         self.python = python_executable or sys.executable
 
@@ -34,64 +41,60 @@ class DebugpyAdapter(Adapter):
         args: list[str] | None = None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
+        *,
+        stop_on_entry: bool = False,
+        max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     ) -> AdapterSession:
-        port = _free_tcp_port()
-        cmd = [
-            self.python,
-            "-m", "debugpy",
-            "--listen", f"127.0.0.1:{port}",
-            "--wait-for-client",
-            program,
-            *(args or []),
-        ]
-        merged_env = {**os.environ, **(env or {})}
+        cmd = [self.python]
+        python_args: list[str] = []
+        if self.python == sys.executable and sys.version_info >= (3, 11):
+            # Prevents missed breakpoints and noisy stderr warnings on Python 3.11+.
+            python_args.append("-Xfrozen_modules=off")
+            cmd.extend(python_args)
+        cmd.extend(["-m", "debugpy.adapter"])
+
         process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
-            env=merged_env,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
         )
-        reader, writer = await self._connect_with_retry(port, process)
-        # In `--listen` mode, debugpy embeds itself in the same Python process
-        # as the program-under-debug — so it's "already attached" before any
-        # DAP client shows up. We send `attach` (not `launch`) on the wire;
-        # that's what debugpy expects in this topology.
-        attach_arguments = {
-            "name": "Python: debugpy attach",
-            "type": "python",
-            "request": "attach",
+        stderr_buffer = BoundedOutputBuffer(max_bytes=max_output_bytes)
+        drain_tasks = [
+            asyncio.create_task(
+                drain_stream(process.stderr, stderr_buffer),
+                name="debugpy-adapter-stderr",
+            ),
+        ]
+
+        if process.stdin is None or process.stdout is None:
+            await terminate_process_group(process)
+            await cancel_tasks(drain_tasks)
+            raise AdapterError("debugpy.adapter subprocess failed to provide stdio pipes")
+
+        merged_env = {**os.environ, **(env or {})}
+        launch_arguments: dict = {
+            "name": "Python: debugpy launch",
+            "type": "debugpy",
+            "request": "launch",
+            "program": program,
+            "args": list(args or []),
+            "cwd": cwd,
+            "env": merged_env,
+            "python": self.python,
+            "pythonArgs": python_args,
+            "console": "internalConsole",
             "justMyCode": False,
-            "stopOnEntry": False,
+            "stopOnEntry": stop_on_entry,
         }
         return AdapterSession(
             process=process,
-            reader=reader,
-            writer=writer,
-            launch_arguments=attach_arguments,
-        )
-
-    @staticmethod
-    async def _connect_with_retry(
-        port: int, process: asyncio.subprocess.Process
-    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        for _ in range(_CONNECT_RETRY_LIMIT):
-            if process.returncode is not None:
-                stderr = b""
-                if process.stderr is not None:
-                    try:
-                        stderr = await asyncio.wait_for(process.stderr.read(2048), timeout=1.0)
-                    except asyncio.TimeoutError:
-                        pass
-                raise AdapterError(
-                    f"debugpy exited before accepting a DAP connection "
-                    f"(rc={process.returncode}): {stderr.decode('utf-8', errors='replace')}"
-                )
-            try:
-                return await asyncio.open_connection("127.0.0.1", port)
-            except (ConnectionRefusedError, OSError):
-                await asyncio.sleep(_CONNECT_RETRY_INTERVAL)
-        raise AdapterError(
-            f"debugpy did not accept a DAP connection on 127.0.0.1:{port} within "
-            f"{_CONNECT_RETRY_LIMIT * _CONNECT_RETRY_INTERVAL:.1f}s"
+            reader=process.stdout,
+            writer=process.stdin,
+            launch_arguments=launch_arguments,
+            adapter_id=self.adapter_id,
+            stderr_buffer=stderr_buffer,
+            drain_tasks=drain_tasks,
         )
