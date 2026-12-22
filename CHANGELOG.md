@@ -10,6 +10,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 - **`LldbDapAdapter`** (`glasspane/adapters/lldb_dap_adapter.py`): stdio DAP
   adapter for native debug binaries via `lldb-dap`, verified end-to-end on C
   (`examples/buggy_total.c`) on macOS with Xcode `lldb-dap`.
+- **`DelveAdapter`** (`glasspane/adapters/delve_adapter.py`): single-connection
+  loopback (`dlv dap --client-addr`) adapter for Go binaries and `.go` sources,
+  verified end-to-end on `examples/buggy_total.go` (`dlv` 1.28.0).
+- **Live demo GIF, brand icons, social card & GitHub Pages site**:
+  `assets/demo.gif`, `assets/social-card.png`, `assets/icon-*.png`,
+  `docs/index.html`, and `.github/workflows/docs.yml`.
+- **Registry & community files**: `glama.json`, `CODE_OF_CONDUCT.md`,
+  `.github/ISSUE_TEMPLATE/`, `.github/PULL_REQUEST_TEMPLATE.md`, and
+  `.github/dependabot.yml`.
 - **Security & validation layer** (`glasspane/security.py`): `LaunchPolicy`,
   optional `--allowed-root` / `GLASSPANE_ALLOWED_ROOTS` workspace scoping with
   symlink resolution, regular-file/`cwd` checks, `env`/`args`/`line`/`timeout`

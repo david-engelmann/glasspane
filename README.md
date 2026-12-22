@@ -3,24 +3,28 @@
 > A pane through which an AI agent can see into a running program.
 
 [![CI](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-github%20pages-2dd4bf)](https://david-engelmann.github.io/glasspane/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-A **Debug Adapter Protocol ↔ Model Context Protocol** bridge over stdio. Coding
-agents stop guessing with `print()` loops and drive a real debugger instead —
+A **Debug Adapter Protocol ↔ Model Context Protocol** bridge. Coding agents
+stop guessing with `print()` loops and drive a real debugger instead —
 breakpoints, stepping, stack frames, locals, and scoped expression evaluation
 over MCP.
+
+![Live terminal recording of glasspane debugging examples/buggy_aggregation.py](assets/demo.gif)
 
 ```text
 ┌──────────────┐         ┌──────────────────────┐         ┌─────────────────────┐
 │  AI Agent    │  MCP    │  glasspane           │  DAP    │  debugpy.adapter    │
-│  Claude/     │◄───────►│  (FastMCP, stdio)    │◄───────►│  or lldb-dap        │
-│  Codex/Cursor│  stdio  │  timeouts + policy   │  stdio  │  (own process grp)  │
+│  Claude/     │◄───────►│  (FastMCP, stdio)    │◄───────►│  lldb-dap (stdio)   │
+│  Codex/Cursor│  stdio  │  timeouts + policy   │         │  dlv dap (1-shot)   │
 └──────────────┘         └──────────────────────┘         └─────────────────────┘
 ```
 
-No listening TCP ports. No orphaned debuggees. Explicit `--allowed-root`
-workspace scoping and side-effect warnings baked into the tool contract.
+Explicit `--allowed-root` workspace scoping, side-effect warnings baked into
+the tool contract, per-request timeouts, and process-group teardown so orphaned
+debuggees never linger.
 
 ---
 
@@ -75,6 +79,7 @@ Other included fixtures:
 - [`examples/buggy_recursion.py`](examples/buggy_recursion.py) — mutable default argument across recursive calls
 - [`examples/buggy_state_machine.py`](examples/buggy_state_machine.py) — missing `complete` → `done` transition
 - [`examples/buggy_total.c`](examples/buggy_total.c) — off-by-one loop verified live with `lldb-dap`
+- [`examples/buggy_total.go`](examples/buggy_total.go) — off-by-one loop verified live with `delve` (`dlv dap`)
 
 ---
 
@@ -86,8 +91,8 @@ Only adapters with passing end-to-end integration tests are marked **Verified**.
 |---|---|---|---|---|
 | **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified** | `tests/test_debugpy_integration.py` (macOS Python 3.14, `debugpy` 1.8.20) |
 | **C** | `lldb-dap` | stdio | **Verified (macOS)** | `tests/test_lldb_integration.py` (Xcode 16.4 `lldb-dap`, `cc -g -O0`) |
+| **Go** | `delve` (`dlv dap --client-addr`) | 1-shot loopback | **Verified** | `tests/test_dlv_integration.py` (macOS Go 1.27.3, `dlv` 1.28.0) |
 | C++ / Rust | `lldb-dap` | stdio | Untested | Same `lldb-dap` adapter; no integration test run yet |
-| Go | `delve` (`dlv`) | — | Planned | Not implemented |
 | Node.js / TypeScript | `vscode-js-debug` | — | Planned | Not implemented |
 
 Check what is installed on your machine:
@@ -178,7 +183,7 @@ args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
 
 | Tool | DAP request | Purpose | Safety |
 |---|---|---|---|
-| `debug_launch(program, args?, cwd?, env?, adapter?, stop_on_entry?)` | `launch` | Launch a program under `debugpy` or `lldb-dap` | Destructive; scoped by `--allowed-root` |
+| `debug_launch(program, args?, cwd?, env?, adapter?, stop_on_entry?)` | `launch` | Launch a program under `debugpy`, `lldb-dap`, or `delve` | Destructive; scoped by `--allowed-root` |
 | `debug_set_breakpoint(file, line, condition?)` | `setBreakpoints` | Place or update a line breakpoint (optional condition) | Destructive when `condition` is set |
 | `debug_remove_breakpoint(file, line)` | `setBreakpoints` | Remove a breakpoint at `(file, line)` | Stateful |
 | `debug_clear_breakpoints(file?)` | `setBreakpoints` | Clear breakpoints in one file or all files | Stateful |
@@ -233,7 +238,7 @@ pytest -v -m "not integration"   # unit + protocol + security tests
 pytest -v -m integration         # real debugpy + lldb-dap tests
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

@@ -2,7 +2,7 @@
 name = "glasspane"
 version = "0.2.0"
 description = "A pane through which an AI agent can see into a running program. DAP-MCP bridge for real breakpoints, stepping, stack frames, and variable inspection."
-authors = [{name = "David Engelmann", email = "david@beatgig.com"}]
+authors = [{name = "David Engelmann"}]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,6 +15,7 @@ keywords = [
     "debugger",
     "debugpy",
     "lldb-dap",
+    "delve",
     "ai-agents",
 ]
 classifiers = [
@@ -45,7 +46,7 @@ dev = [
 glasspane = "glasspane.server:main"
 
 [project.urls]
-Homepage = "https://github.com/david-engelmann/glasspane"
+Homepage = "https://david-engelmann.github.io/glasspane/"
 Repository = "https://github.com/david-engelmann/glasspane"
 Issues = "https://github.com/david-engelmann/glasspane/issues"
 Changelog = "https://github.com/david-engelmann/glasspane/blob/main/CHANGELOG.md"

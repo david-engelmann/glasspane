@@ -28,8 +28,11 @@ tool operating within the trust boundary of the host user account**.
      inspection without evaluating expressions.
 
 3. **Process isolation, timeouts, and teardown**
-   - Both `debugpy` (`python -m debugpy.adapter`) and `lldb-dap` communicate over
-     stdio pipes — `glasspane` does not bind any listening TCP socket.
+   - `debugpy` (`python -m debugpy.adapter`) and `lldb-dap` communicate over
+     stdio pipes — no listening TCP socket is bound.
+   - `delve` uses `dlv dap --client-addr=127.0.0.1:<port>`: `glasspane` binds an
+     ephemeral loopback listener for a single connection and closes the listener
+     immediately once `dlv` connects.
    - Each adapter runs in its own POSIX process group (`start_new_session=True`),
      and `debug_terminate` / server shutdown terminates and reaps the full
      process group so orphaned debuggees do not linger.
