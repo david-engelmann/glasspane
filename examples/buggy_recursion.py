@@ -1,11 +1,12 @@
 """Demo bug #2: a recursive helper that mutates a shared default argument.
 
 Run from a debug session:
-  - debug.set_breakpoint at line 23 (`acc.append(node["value"])`)
-  - debug.launch
-  - the program will iterate; on each call, debug.continue and watch `acc`
-    via debug.evaluate. After two calls into `flatten`, `acc` carries values
-    from the previous call — the smoking gun for the mutable-default bug.
+  - debug_launch with this file's path and stop_on_entry=True
+  - debug_set_breakpoint at line 22 (`acc.append(node["value"])`)
+  - debug_continue, then debug_wait_for_stop
+  - on each pause, inspect `acc` via debug_evaluate("acc") or debug_scopes +
+    debug_variables. After entering `flatten(tree_b)`, `acc` carries values from
+    the previous call — the smoking gun for the mutable-default bug.
 
 Run normally:
   $ python examples/buggy_recursion.py

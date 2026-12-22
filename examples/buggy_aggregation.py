@@ -1,16 +1,16 @@
 """Demo bug #1: an off-by-one filter that empties the input before aggregation.
 
 Run from a debug session:
-  - debug.launch with this file's absolute path
-  - debug.set_breakpoint at line 26 (the `total = sum(filtered)` line)
-  - debug.continue
-  - when paused, debug.evaluate("filtered") and debug.evaluate("orders")
+  - debug_launch with this file's path and stop_on_entry=True
+  - debug_set_breakpoint at line 26 (the `total = sum(o["value"] for o in filtered)` line)
+  - debug_continue, then debug_wait_for_stop
+  - when paused, debug_evaluate("filtered") and debug_evaluate("orders")
   - the agent should notice `filtered` is empty even though `orders` is not,
-    then look at the filter predicate on line 24
+    then look at the filter predicate on line 25
 
 Run normally to see the bug surface as wrong output:
   $ python examples/buggy_aggregation.py
-  Expected total: 250
+  Expected total: 200
   Got: 0
 """
 

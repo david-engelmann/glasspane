@@ -1,209 +1,427 @@
-"""Unit tests for `DebugSession` orchestration logic.
-
-We swap in a fake `Adapter` and a fake `DAPClient` so we can drive the session's
-event handling without spawning debugpy. This exercises:
-  * the `initialized` → `launch` → `configurationDone` handshake order
-  * stopped/continued state machine
-  * breakpoint accumulation across multiple `set_breakpoint` calls
-  * the paused-only guard on `evaluate`/`stack_trace`/etc.
-"""
+"""Unit tests for `DebugSession` exercising the real `start()` handshake."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import json
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from glasspane.adapters import Adapter, AdapterSession
+from glasspane.dap_client import DAPTimeoutError
+from glasspane.security import LaunchPolicy, SecurityError
 from glasspane.session import (
-    DebugSession,
-    NoActiveSessionError,
-    SessionNotPausedError,
     SESSION_STATE_PAUSED,
     SESSION_STATE_RUNNING,
     SESSION_STATE_TERMINATED,
+    DebugSession,
+    NoActiveSessionError,
+    SessionNotPausedError,
 )
 
 
-class FakeDAPClient:
-    """Stand-in for `DAPClient`. Records requests, lets tests fire events."""
+def _frame(message: dict[str, Any]) -> bytes:
+    body = json.dumps(message).encode("utf-8")
+    return f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
 
-    def __init__(self) -> None:
-        self.requests: list[tuple[str, dict | None]] = []
-        self._next_response: dict[str, Any] = {}
-        self._listeners: list[Any] = []
+
+class _MockDAPTransport(asyncio.Transport):
+    """In-memory bidirectional DAP endpoint wired to a `StreamReader`."""
+
+    def __init__(
+        self,
+        incoming_reader: asyncio.StreamReader,
+        handler: Callable[[dict[str, Any], _MockDAPTransport], None],
+    ) -> None:
+        super().__init__()
+        self._incoming = incoming_reader
+        self._handler = handler
+        self._buf = bytearray()
         self._closed = False
+        self._protocol: asyncio.BaseProtocol | None = None
+        self.received: list[dict[str, Any]] = []
 
-    def add_event_listener(self, listener) -> None:
-        self._listeners.append(listener)
+    def send(self, message: dict[str, Any]) -> None:
+        if not self._closed:
+            self._incoming.feed_data(_frame(message))
 
-    async def start(self) -> None:
-        return None
+    def send_eof(self) -> None:
+        if not self._closed:
+            self._incoming.feed_eof()
 
-    async def close(self) -> None:
+    def set_protocol(self, protocol: asyncio.BaseProtocol) -> None:  # type: ignore[override]
+        self._protocol = protocol
+
+    def get_protocol(self) -> asyncio.BaseProtocol:  # type: ignore[override]
+        assert self._protocol is not None
+        return self._protocol
+
+    def write(self, data: bytes) -> None:  # type: ignore[override]
+        self._buf.extend(data)
+        while True:
+            sep = self._buf.find(b"\r\n\r\n")
+            if sep == -1:
+                return
+            header = self._buf[:sep].decode("ascii")
+            length = int(header.split(":", 1)[1].strip())
+            end = sep + 4 + length
+            if len(self._buf) < end:
+                return
+            body = bytes(self._buf[sep + 4 : end])
+            del self._buf[:end]
+            message = json.loads(body)
+            self.received.append(message)
+            self._handler(message, self)
+
+    def close(self) -> None:  # type: ignore[override]
+        if self._closed:
+            return
         self._closed = True
+        if self._protocol is not None:
+            self._protocol.connection_lost(None)
 
-    def queue_response(self, command: str, body: dict | None) -> None:
-        self._next_response[command] = body
+    def is_closing(self) -> bool:  # type: ignore[override]
+        return self._closed
 
-    async def request(self, command: str, arguments: dict | None = None) -> dict | None:
-        self.requests.append((command, arguments))
-        return self._next_response.pop(command, None)
+    def get_extra_info(self, name: str, default=None):  # type: ignore[override]
+        return default
 
-    async def emit(self, event: str, body: dict | None = None) -> None:
-        for listener in self._listeners:
-            result = listener(event, body)
-            if asyncio.iscoroutine(result):
-                await result
+    def get_write_buffer_size(self) -> int:  # type: ignore[override]
+        return 0
+
+    def get_write_buffer_limits(self):  # type: ignore[override]
+        return (0, 0)
+
+    def set_write_buffer_limits(self, high=None, low=None) -> None:  # type: ignore[override]
+        pass
 
 
-@dataclass
-class FakeAdapter(Adapter):
-    fake_client: FakeDAPClient
+class _InMemoryAdapter(Adapter):
+    adapter_id = "mock-dap"
+    display_name = "Mock DAP"
 
-    async def launch(self, program, args=None, cwd=None, env=None):
-        # Return a sentinel; the session will replace its client with our fake.
+    def __init__(self, handler: Callable[[dict[str, Any], _MockDAPTransport], None]) -> None:
+        self._handler = handler
+        self.transport: _MockDAPTransport | None = None
+
+    async def launch(
+        self,
+        program: str,
+        args: list[str] | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        *,
+        stop_on_entry: bool = False,
+        max_output_bytes: int = 1_048_576,
+    ) -> AdapterSession:
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader()
+        protocol = asyncio.StreamReaderProtocol(reader)
+        transport = _MockDAPTransport(reader, self._handler)
+        transport.set_protocol(protocol)
+        protocol.connection_made(transport)
+        writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+        self.transport = transport
         return AdapterSession(
             process=None,  # type: ignore[arg-type]
-            reader=None,  # type: ignore[arg-type]
-            writer=None,  # type: ignore[arg-type]
+            reader=reader,
+            writer=writer,
             launch_arguments={
+                "request": "launch",
                 "program": program,
-                "args": args or [],
+                "args": list(args or []),
                 "cwd": cwd,
-                "env": env or {},
+                "stopOnEntry": stop_on_entry,
             },
+            adapter_id=self.adapter_id,
         )
 
 
-async def _start_session_with_fake() -> tuple[DebugSession, FakeDAPClient]:
-    fake_client = FakeDAPClient()
-    session = DebugSession(adapter=FakeAdapter(fake_client=fake_client))
+def _standard_handler(
+    responses: dict[str, dict[str, Any]] | None = None,
+) -> Callable[[dict[str, Any], _MockDAPTransport], None]:
+    extra = responses or {}
+    held_launch_seq: list[int] = []
 
-    async def fire_initialized() -> None:
-        await asyncio.sleep(0)
-        await fake_client.emit("initialized")
+    def handle(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        cmd = msg.get("command")
+        seq = msg["seq"]
+        if cmd == "initialize":
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": seq,
+                    "command": cmd,
+                    "success": True,
+                    "body": {"supportsConfigurationDoneRequest": True},
+                }
+            )
+        elif cmd == "launch":
+            held_launch_seq.append(seq)
+            transport.send({"type": "event", "event": "initialized"})
+        elif cmd == "configurationDone":
+            transport.send(
+                {"type": "response", "request_seq": seq, "command": cmd, "success": True}
+            )
+            for lseq in held_launch_seq:
+                transport.send(
+                    {
+                        "type": "response",
+                        "request_seq": lseq,
+                        "command": "launch",
+                        "success": True,
+                    }
+                )
+            held_launch_seq.clear()
+        elif cmd == "setBreakpoints":
+            bps = msg.get("arguments", {}).get("breakpoints", [])
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": seq,
+                    "command": cmd,
+                    "success": True,
+                    "body": {
+                        "breakpoints": [
+                            {"verified": True, "id": idx + 1, "line": bp["line"]}
+                            for idx, bp in enumerate(bps)
+                        ]
+                    },
+                }
+            )
+        elif cmd in extra:
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": seq,
+                    "command": cmd,
+                    "success": True,
+                    "body": extra[cmd],
+                }
+            )
+        else:
+            transport.send(
+                {"type": "response", "request_seq": seq, "command": cmd, "success": True}
+            )
 
-    asyncio.create_task(fire_initialized())
-
-    # Patch the session's client with the fake immediately after start() builds it.
-    original_start = session.start
-
-    async def patched_start(*args, **kwargs):
-        # Mirror the real DebugSession.start() ordering:
-        #   initialize → fire-and-forget launch/attach → wait for `initialized`
-        #   event → configurationDone. Awaiting launch before configurationDone
-        #   would deadlock against debugpy in real life.
-        adapter_session = await session.adapter.launch(*args, **kwargs)
-        session._process = adapter_session.process
-        session._launch_arguments = adapter_session.launch_arguments
-        session.client = fake_client  # type: ignore[assignment]
-        fake_client.add_event_listener(session._on_event)
-        await fake_client.start()
-        await fake_client.request(
-            "initialize",
-            {"clientID": "test"},
-        )
-        request_kind = adapter_session.launch_arguments.get("request", "launch")
-        session._launch_task = asyncio.create_task(
-            fake_client.request(request_kind, session._launch_arguments),
-            name=f"dap-{request_kind}",
-        )
-        await session._initialized_event.wait()
-        await fake_client.request("configurationDone")
-        session.state = SESSION_STATE_RUNNING
-        return {"status": "running"}
-
-    session.start = patched_start  # type: ignore[assignment]
-    await session.start("/tmp/program.py")
-    return session, fake_client
+    return handle
 
 
-async def test_handshake_sequence_is_initialize_launch_configurationdone():
-    session, client = await _start_session_with_fake()
-    commands = [c for c, _ in client.requests]
+def _make_target(tmp_path: Path) -> Path:
+    script = tmp_path / "prog.py"
+    script.write_text("x = 1\n", encoding="utf-8")
+    return script
+
+
+async def test_real_start_handshake_uses_adapter_id_and_correct_order(tmp_path: Path):
+    adapter = _InMemoryAdapter(_standard_handler())
+    session = DebugSession(adapter=adapter)
+    started = await session.start(str(_make_target(tmp_path)))
+
+    assert adapter.transport is not None
+    commands = [m["command"] for m in adapter.transport.received]
     assert commands == ["initialize", "launch", "configurationDone"]
-    assert session.state == SESSION_STATE_RUNNING
+    assert adapter.transport.received[0]["arguments"]["adapterID"] == "mock-dap"
+    assert started["status"] == SESSION_STATE_RUNNING
+    assert started["adapter"] == "mock-dap"
+    await session.close()
 
 
-async def test_set_breakpoint_accumulates_across_calls():
-    session, client = await _start_session_with_fake()
-    client.queue_response(
-        "setBreakpoints", {"breakpoints": [{"verified": True, "id": 1}]}
-    )
-    await session.set_breakpoint("/tmp/a.py", 10)
-    client.queue_response(
-        "setBreakpoints",
-        {"breakpoints": [{"verified": True, "id": 1}, {"verified": True, "id": 2}]},
-    )
-    await session.set_breakpoint("/tmp/a.py", 20, condition="x > 0")
+async def test_handshake_crash_fails_cleanly_without_hanging(tmp_path: Path):
+    def crashing_handler(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        if msg["command"] == "initialize":
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": msg["seq"],
+                    "command": "initialize",
+                    "success": True,
+                }
+            )
+        elif msg["command"] == "launch":
+            transport.send_eof()
 
-    set_breakpoints_calls = [args for cmd, args in client.requests if cmd == "setBreakpoints"]
-    assert len(set_breakpoints_calls) == 2
-    assert set_breakpoints_calls[1] == {
-        "source": {"path": "/tmp/a.py"},
-        "breakpoints": [{"line": 10}, {"line": 20, "condition": "x > 0"}],
-        "lines": [10, 20],
-    }
-    assert len(session.breakpoints["/tmp/a.py"]) == 2
-
-
-async def test_evaluate_requires_paused_state():
-    session, _client = await _start_session_with_fake()
-    with pytest.raises(SessionNotPausedError):
-        await session.evaluate("x")
-
-
-async def test_stopped_event_transitions_to_paused():
-    session, client = await _start_session_with_fake()
-    await client.emit("stopped", {"threadId": 1, "reason": "breakpoint", "hitBreakpointIds": [1]})
-    assert session.state == SESSION_STATE_PAUSED
-    assert session.stopped is not None
-    assert session.stopped.thread_id == 1
-    assert session.stopped.reason == "breakpoint"
-    assert session.stopped.hit_breakpoint_ids == [1]
-
-
-async def test_continue_resets_stopped_state_on_success():
-    session, client = await _start_session_with_fake()
-    await client.emit("stopped", {"threadId": 1, "reason": "breakpoint"})
-    assert session.state == SESSION_STATE_PAUSED
-    await session.cont()
-    assert session.state == SESSION_STATE_RUNNING
-    assert session.stopped is None
-
-
-async def test_evaluate_paused_uses_dap_evaluate_command():
-    session, client = await _start_session_with_fake()
-    await client.emit("stopped", {"threadId": 1, "reason": "breakpoint"})
-    client.queue_response("evaluate", {"result": "42", "type": "int", "variablesReference": 0})
-    body = await session.evaluate("x + 1")
-    assert body == {"result": "42", "type": "int", "variablesReference": 0}
-    last = client.requests[-1]
-    assert last[0] == "evaluate"
-    assert last[1]["expression"] == "x + 1"
-    assert last[1]["context"] == "repl"
-
-
-async def test_terminated_event_marks_session_terminated():
-    session, client = await _start_session_with_fake()
-    await client.emit("terminated")
+    adapter = _InMemoryAdapter(crashing_handler)
+    session = DebugSession(adapter=adapter, request_timeout=1.0)
+    with pytest.raises(RuntimeError, match="handshake"):
+        await session.start(str(_make_target(tmp_path)))
     assert session.state == SESSION_STATE_TERMINATED
 
 
-async def test_operations_after_terminate_raise_no_active_session():
-    session, client = await _start_session_with_fake()
-    await client.emit("terminated")
+async def test_set_breakpoint_updates_in_place_and_removes(tmp_path: Path):
+    script = _make_target(tmp_path)
+    adapter = _InMemoryAdapter(_standard_handler())
+    session = DebugSession(adapter=adapter)
+    await session.start(str(script))
+
+    await session.set_breakpoint(str(script), 10)
+    await session.set_breakpoint(str(script), 10, condition="x > 0")
+    await session.set_breakpoint(str(script), 20)
+
+    resolved = str(script.resolve())
+    assert len(session.breakpoints[resolved]) == 2
+    assert session.breakpoints[resolved][0]["line"] == 10
+    assert session.breakpoints[resolved][0]["condition"] == "x > 0"
+
+    await session.remove_breakpoint(str(script), 10)
+    assert [bp["line"] for bp in session.breakpoints[resolved]] == [20]
+
+    await session.clear_breakpoints()
+    assert session.breakpoints == {}
+    await session.close()
+
+
+async def test_evaluate_defaults_to_watch_and_blocks_repl_unless_opted_in(tmp_path: Path):
+    adapter = _InMemoryAdapter(
+        _standard_handler(
+            {
+                "stackTrace": {"stackFrames": [{"id": 7, "name": "f", "line": 3}]},
+                "evaluate": {"result": "42", "type": "int", "variablesReference": 0},
+            }
+        )
+    )
+    session = DebugSession(adapter=adapter)
+    await session.start(str(_make_target(tmp_path)))
+    assert adapter.transport is not None
+
+    with pytest.raises(SessionNotPausedError):
+        await session.evaluate("x")
+
+    adapter.transport.send(
+        {"type": "event", "event": "stopped", "body": {"threadId": 3, "reason": "breakpoint"}}
+    )
+    stopped = await session.wait_for_stop(timeout_seconds=1.0)
+    assert stopped["status"] == SESSION_STATE_PAUSED
+    assert stopped["stopped"]["thread_id"] == 3
+
+    body = await session.evaluate("x + 1")
+    assert body["result"] == "42"
+    eval_msg = [m for m in adapter.transport.received if m["command"] == "evaluate"][-1]
+    assert eval_msg["arguments"] == {"expression": "x + 1", "context": "watch", "frameId": 7}
+
+    with pytest.raises(SecurityError, match="--allow-repl"):
+        await session.evaluate("x = 2", context="repl")
+
+    await session.close()
+
+
+async def test_evaluate_allows_repl_when_policy_enabled(tmp_path: Path):
+    adapter = _InMemoryAdapter(
+        _standard_handler(
+            {
+                "stackTrace": {"stackFrames": [{"id": 4, "name": "f", "line": 1}]},
+                "evaluate": {"result": "", "variablesReference": 0},
+            }
+        )
+    )
+    policy = LaunchPolicy(allow_repl_evaluate=True)
+    session = DebugSession(adapter=adapter, policy=policy)
+    await session.start(str(_make_target(tmp_path)))
+    assert adapter.transport is not None
+
+    adapter.transport.send(
+        {"type": "event", "event": "stopped", "body": {"threadId": 1, "reason": "step"}}
+    )
+    await session.wait_for_stop(timeout_seconds=1.0)
+    await session.evaluate("x = 2", context="repl")
+    eval_msg = [m for m in adapter.transport.received if m["command"] == "evaluate"][-1]
+    assert eval_msg["arguments"]["context"] == "repl"
+    await session.close()
+
+
+async def test_pause_discovers_thread_id_instead_of_guessing_one(tmp_path: Path):
+    adapter = _InMemoryAdapter(
+        _standard_handler({"threads": {"threads": [{"id": 42, "name": "main"}]}})
+    )
+    session = DebugSession(adapter=adapter)
+    await session.start(str(_make_target(tmp_path)))
+    res = await session.pause()
+    assert res["thread_id"] == 42
+    assert adapter.transport is not None
+    pause_msg = [m for m in adapter.transport.received if m["command"] == "pause"][-1]
+    assert pause_msg["arguments"]["threadId"] == 42
+    await session.close()
+
+
+async def test_disconnect_mid_session_wakes_wait_for_stop(tmp_path: Path):
+    adapter = _InMemoryAdapter(_standard_handler())
+    session = DebugSession(adapter=adapter)
+    await session.start(str(_make_target(tmp_path)))
+    assert adapter.transport is not None
+
+    async def drop_soon() -> None:
+        await asyncio.sleep(0.02)
+        assert adapter.transport is not None
+        adapter.transport.send_eof()
+
+    asyncio.create_task(drop_soon())
+    result = await session.wait_for_stop(timeout_seconds=2.0)
+    assert result["status"] == SESSION_STATE_TERMINATED
+    assert result["disconnect_reason"] == "DAP transport closed"
+
     with pytest.raises(NoActiveSessionError):
-        await session.set_breakpoint("/tmp/a.py", 10)
+        await session.set_breakpoint(str(_make_target(tmp_path)), 1)
 
 
-async def test_output_events_segregate_stdout_and_stderr():
-    session, client = await _start_session_with_fake()
-    await client.emit("output", {"category": "stdout", "output": "hi\n"})
-    await client.emit("output", {"category": "stderr", "output": "boom\n"})
-    await client.emit("output", {"category": "console", "output": "default\n"})
-    assert session.output_stdout == ["hi\n", "default\n"]
-    assert session.output_stderr == ["boom\n"]
+async def test_wait_for_stop_timeout_does_not_wedge_session(tmp_path: Path):
+    adapter = _InMemoryAdapter(_standard_handler())
+    session = DebugSession(adapter=adapter)
+    await session.start(str(_make_target(tmp_path)))
+    with pytest.raises(DAPTimeoutError, match="did not pause"):
+        await session.wait_for_stop(timeout_seconds=0.1)
+    assert session.state == SESSION_STATE_RUNNING
+    await session.terminate()
+
+
+async def test_output_buffers_are_bounded_and_segregated(tmp_path: Path):
+    adapter = _InMemoryAdapter(_standard_handler())
+    session = DebugSession(adapter=adapter, max_output_bytes=1024)
+    await session.start(str(_make_target(tmp_path)))
+    assert adapter.transport is not None
+
+    adapter.transport.send(
+        {"type": "event", "event": "output", "body": {"category": "stdout", "output": "a" * 2000}}
+    )
+    adapter.transport.send(
+        {"type": "event", "event": "output", "body": {"category": "stderr", "output": "boom\n"}}
+    )
+    await asyncio.sleep(0.02)
+
+    assert len(session.stdout_text) == 1024
+    assert session.stdout_truncated is True
+    assert session.stderr_text == "boom\n"
+    assert session.stderr_truncated is False
+    await session.close()
+
+
+async def test_continue_resets_stopped_state_and_restores_on_failure(tmp_path: Path):
+    def failing_continue(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        if msg["command"] == "continue":
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": msg["seq"],
+                    "command": "continue",
+                    "success": False,
+                    "message": "not stopped",
+                }
+            )
+            return
+        _standard_handler()(msg, transport)
+
+    adapter = _InMemoryAdapter(failing_continue)
+    session = DebugSession(adapter=adapter)
+    await session.start(str(_make_target(tmp_path)))
+    assert adapter.transport is not None
+
+    adapter.transport.send(
+        {"type": "event", "event": "stopped", "body": {"threadId": 1, "reason": "breakpoint"}}
+    )
+    await session.wait_for_stop(timeout_seconds=1.0)
+    with pytest.raises(RuntimeError, match="not stopped"):
+        await session.cont()
+    assert session.state == SESSION_STATE_PAUSED
+    await session.close()

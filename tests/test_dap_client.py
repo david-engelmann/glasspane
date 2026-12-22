@@ -1,8 +1,4 @@
-"""Unit tests for `DAPClient` framing + request/response/event dispatch.
-
-These exercise the protocol layer in isolation by feeding the client a pair of
-in-memory streams; no debugpy or subprocess is involved.
-"""
+"""Unit tests for `DAPClient` framing, timeouts, malformed frames, and shutdown."""
 
 from __future__ import annotations
 
@@ -11,7 +7,13 @@ import json
 
 import pytest
 
-from glasspane.dap_client import DAPClient, DAPDisconnected, DAPError
+from glasspane.dap_client import (
+    MAX_BODY_BYTES,
+    DAPClient,
+    DAPDisconnected,
+    DAPError,
+    DAPTimeoutError,
+)
 
 
 def _frame(message: dict) -> bytes:
@@ -19,28 +21,22 @@ def _frame(message: dict) -> bytes:
     return f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
 
 
-async def _make_client() -> tuple[DAPClient, asyncio.StreamReader, "_RecordingTransport"]:
-    """Build a `DAPClient` wired to in-memory streams.
-
-    Tests pump bytes into `reader.feed_data(...)` to simulate the DAP server.
-    Tests inspect `transport.written` to verify what the client sent.
-    """
-    loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
-    protocol = asyncio.StreamReaderProtocol(reader)
-    transport = _RecordingTransport()
-    transport.set_protocol(protocol)
-    protocol.connection_made(transport)
-    writer = asyncio.StreamWriter(transport, protocol, reader, loop)
-    client = DAPClient(reader, writer)
-    await client.start()
-    return client, reader, transport
+def _parse_frames(raw: bytes) -> list[dict]:
+    frames: list[dict] = []
+    pos = 0
+    while pos < len(raw):
+        header_end = raw.index(b"\r\n\r\n", pos)
+        header = raw[pos:header_end].decode("ascii")
+        length = int(header.split(":", 1)[1].strip())
+        body_start = header_end + 4
+        body_end = body_start + length
+        frames.append(json.loads(raw[body_start:body_end]))
+        pos = body_end
+    return frames
 
 
 class _RecordingTransport(asyncio.Transport):
-    """Minimal Transport that records writes and supports the FlowControl
-    handshake `StreamWriter.drain()` expects (via `set_write_buffer_limits`,
-    `pause_writing`/`resume_writing`)."""
+    """Minimal Transport recording writes for StreamWriter tests."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -71,7 +67,6 @@ class _RecordingTransport(asyncio.Transport):
     def get_extra_info(self, name: str, default=None):  # type: ignore[override]
         return default
 
-    # `StreamWriter.drain` calls `_protocol._drain_helper`, which checks these.
     def get_write_buffer_size(self) -> int:  # type: ignore[override]
         return 0
 
@@ -82,29 +77,49 @@ class _RecordingTransport(asyncio.Transport):
         pass
 
 
+async def _make_client(
+    *,
+    request_timeout: float = 5.0,
+    on_disconnect=None,
+) -> tuple[DAPClient, asyncio.StreamReader, _RecordingTransport]:
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    protocol = asyncio.StreamReaderProtocol(reader)
+    transport = _RecordingTransport()
+    transport.set_protocol(protocol)
+    protocol.connection_made(transport)
+    writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+    client = DAPClient(
+        reader,
+        writer,
+        request_timeout=request_timeout,
+        on_disconnect=on_disconnect,
+    )
+    await client.start()
+    return client, reader, transport
+
+
 async def test_client_serializes_request_with_content_length_framing():
     client, reader, transport = await _make_client()
     request_task = asyncio.create_task(client.request("threads"))
 
-    # Pump a response so the request resolves
     await asyncio.sleep(0.01)
     reader.feed_data(
-        _frame({"type": "response", "request_seq": 1, "command": "threads", "success": True, "body": {"threads": []}})
+        _frame(
+            {
+                "type": "response",
+                "request_seq": 1,
+                "command": "threads",
+                "success": True,
+                "body": {"threads": []},
+            }
+        )
     )
     await request_task
 
-    raw = bytes(transport.written)
-    assert raw.startswith(b"Content-Length: ")
-    header_end = raw.index(b"\r\n\r\n")
-    header = raw[:header_end].decode("ascii")
-    body = raw[header_end + 4:]
-    length = int(header.split(":", 1)[1].strip())
-    assert len(body) == length
-    parsed = json.loads(body)
-    assert parsed["type"] == "request"
-    assert parsed["command"] == "threads"
-    assert parsed["seq"] == 1
-
+    frames = _parse_frames(bytes(transport.written))
+    assert len(frames) == 1
+    assert frames[0] == {"seq": 1, "type": "request", "command": "threads"}
     await client.close()
 
 
@@ -114,18 +129,30 @@ async def test_client_resolves_response_to_correct_request():
     b = asyncio.create_task(client.request("stackTrace", {"threadId": 1}))
 
     await asyncio.sleep(0.01)
-    # Reply to the second request first to confirm out-of-order matching works.
     reader.feed_data(
-        _frame({"type": "response", "request_seq": 2, "command": "stackTrace", "success": True, "body": {"stackFrames": [{"id": 7}]}})
+        _frame(
+            {
+                "type": "response",
+                "request_seq": 2,
+                "command": "stackTrace",
+                "success": True,
+                "body": {"stackFrames": [{"id": 7}]},
+            }
+        )
     )
     reader.feed_data(
-        _frame({"type": "response", "request_seq": 1, "command": "threads", "success": True, "body": {"threads": [{"id": 1}]}})
+        _frame(
+            {
+                "type": "response",
+                "request_seq": 1,
+                "command": "threads",
+                "success": True,
+                "body": {"threads": [{"id": 1}]},
+            }
+        )
     )
-    a_body = await a
-    b_body = await b
-    assert a_body == {"threads": [{"id": 1}]}
-    assert b_body == {"stackFrames": [{"id": 7}]}
-
+    assert await a == {"threads": [{"id": 1}]}
+    assert await b == {"stackFrames": [{"id": 7}]}
     await client.close()
 
 
@@ -134,7 +161,15 @@ async def test_client_raises_dap_error_on_unsuccessful_response():
     task = asyncio.create_task(client.request("evaluate", {"expression": "x"}))
     await asyncio.sleep(0.01)
     reader.feed_data(
-        _frame({"type": "response", "request_seq": 1, "command": "evaluate", "success": False, "message": "name 'x' is not defined"})
+        _frame(
+            {
+                "type": "response",
+                "request_seq": 1,
+                "command": "evaluate",
+                "success": False,
+                "message": "name 'x' is not defined",
+            }
+        )
     )
     with pytest.raises(DAPError, match="not defined"):
         await task
@@ -150,8 +185,16 @@ async def test_client_dispatches_events_to_listeners():
 
     client.add_event_listener(listener)
     reader.feed_data(_frame({"type": "event", "event": "initialized"}))
-    reader.feed_data(_frame({"type": "event", "event": "stopped", "body": {"threadId": 1, "reason": "breakpoint"}}))
-    await asyncio.sleep(0.05)
+    reader.feed_data(
+        _frame(
+            {
+                "type": "event",
+                "event": "stopped",
+                "body": {"threadId": 1, "reason": "breakpoint"},
+            }
+        )
+    )
+    await asyncio.sleep(0.03)
 
     assert ("initialized", None) in seen
     assert ("stopped", {"threadId": 1, "reason": "breakpoint"}) in seen
@@ -165,3 +208,76 @@ async def test_close_cancels_pending_requests_with_disconnected_error():
     await client.close()
     with pytest.raises(DAPDisconnected):
         await pending
+
+
+async def test_request_times_out_and_cleans_pending_map():
+    client, _reader, _transport = await _make_client(request_timeout=0.05)
+    with pytest.raises(DAPTimeoutError, match="timed out"):
+        await client.request("evaluate", {"expression": "slow()"})
+    assert client._pending == {}
+    await client.close()
+
+
+@pytest.mark.parametrize(
+    "raw_frame",
+    [
+        b"X-Foo: bar\r\n\r\n{}",
+        b"NotAHeader\r\n\r\n{}",
+        b"Content-Length: abc\r\n\r\n{}",
+        b"Content-Length: -5\r\n\r\n",
+        f"Content-Length: {MAX_BODY_BYTES + 1}\r\n\r\n".encode("ascii"),
+        b"Content-Length: 4\r\n\r\n{bad",
+        b"Content-Length: 2\r\n\r\n[]",
+    ],
+)
+async def test_malformed_frames_fail_cleanly_and_notify_disconnect(raw_frame: bytes):
+    reasons: list[str] = []
+
+    def on_disconnect(reason: str) -> None:
+        reasons.append(reason)
+
+    client, reader, _transport = await _make_client(on_disconnect=on_disconnect)
+    pending = asyncio.create_task(client.request("threads"))
+    await asyncio.sleep(0.01)
+    reader.feed_data(raw_frame)
+
+    with pytest.raises(DAPDisconnected):
+        await pending
+    assert client.closed
+    assert len(reasons) == 1
+    await client.close()
+
+
+async def test_reverse_request_receives_error_response():
+    client, reader, transport = await _make_client()
+    reader.feed_data(
+        _frame(
+            {
+                "seq": 99,
+                "type": "request",
+                "command": "runInTerminal",
+                "arguments": {"args": ["echo", "hi"]},
+            }
+        )
+    )
+    await asyncio.sleep(0.02)
+    frames = _parse_frames(bytes(transport.written))
+    assert len(frames) == 1
+    assert frames[0]["type"] == "response"
+    assert frames[0]["request_seq"] == 99
+    assert frames[0]["success"] is False
+    assert frames[0]["command"] == "runInTerminal"
+    await client.close()
+
+
+async def test_eof_triggers_disconnect_callback_once():
+    reasons: list[str] = []
+    client, reader, _transport = await _make_client(on_disconnect=reasons.append)
+    pending = asyncio.create_task(client.request("threads"))
+    await asyncio.sleep(0.01)
+    reader.feed_eof()
+
+    with pytest.raises(DAPDisconnected):
+        await pending
+    assert reasons == ["DAP transport closed"]
+    await client.close()

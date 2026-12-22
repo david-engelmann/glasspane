@@ -1,9 +1,10 @@
 """Demo bug #3: a state machine that never reaches the terminal state.
 
 Run from a debug session:
-  - debug.set_breakpoint at line 39 (the `transitions[state]` lookup)
-  - debug.launch
-  - on each pause, debug.evaluate("state") and debug.evaluate("event")
+  - debug_launch with this file's path and stop_on_entry=True
+  - debug_set_breakpoint at line 33 (the `transitions[state]` lookup)
+  - debug_continue, then debug_wait_for_stop
+  - on each pause, debug_evaluate("state") and debug_evaluate("event")
   - watch `state` cycle without ever reaching `done` — the agent should notice
     the missing transition out of `processing` on the `complete` event.
 
