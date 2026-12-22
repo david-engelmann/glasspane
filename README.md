@@ -4,6 +4,8 @@
 
 [![CI](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/david-engelmann/glasspane)](https://github.com/david-engelmann/glasspane/releases/latest)
+[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.david--engelmann%2Fglasspane-0f172a)](https://registry.modelcontextprotocol.io/v0/servers?search=glasspane)
+[![HOL Guard](https://img.shields.io/badge/HOL%20Guard-A%20(100%2F100)-22c55e)](https://github.com/david-engelmann/glasspane/attestations/85381710)
 [![Docs](https://img.shields.io/badge/docs-github%20pages-2dd4bf)](https://david-engelmann.github.io/glasspane/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -122,6 +124,12 @@ docker pull ghcr.io/david-engelmann/glasspane-mcp:latest
 
 Requires Python `>=3.10`. `debugpy` is installed automatically; `lldb-dap`
 comes from Xcode Command Line Tools on macOS or the `lldb` package on Linux.
+
+Published distribution surfaces:
+- **GitHub Releases:** wheel, sdist, and `SHA256SUMS.txt` on every `v*` tag
+- **GHCR OCI image:** `ghcr.io/david-engelmann/glasspane-mcp:latest` (`debugpy` + `lldb-dap`)
+- **Official MCP Registry:** `io.github.david-engelmann/glasspane`
+- **Plugin manifests:** `plugin.json`, `.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`, `gemini-extension.json`, and self-contained `plugin/` bundle (HOL Guard `A` / `100/100`, Sigstore-attested)
 
 ---
 
