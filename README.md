@@ -7,17 +7,17 @@
 [![Release](https://img.shields.io/github/v/release/david-engelmann/glasspane)](https://github.com/david-engelmann/glasspane/releases/latest)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.david--engelmann%2Fglasspane-0f172a)](https://registry.modelcontextprotocol.io/v0/servers?search=glasspane)
 [![Glama](https://img.shields.io/badge/Glama-verified-22c55e)](https://glama.ai/mcp/servers/david-engelmann/glasspane)
-[![HOL Guard](https://img.shields.io/badge/HOL%20Guard-A%20(100%2F100)-22c55e)](https://github.com/david-engelmann/glasspane/attestations/85381710)
+[![HOL Guard](https://img.shields.io/badge/HOL%20Guard-A%20(100%2F100)-22c55e)](https://github.com/david-engelmann/glasspane/attestations/85418685)
 [![Docs](https://img.shields.io/badge/docs-github%20pages-2dd4bf)](https://david-engelmann.github.io/glasspane/)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://github.com/david-engelmann/glasspane/blob/main/pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/david-engelmann/glasspane/blob/main/LICENSE)
 
 A **Debug Adapter Protocol ↔ Model Context Protocol** bridge. Coding agents
 stop guessing with `print()` loops and drive a real debugger instead —
 breakpoints, stepping, stack frames, locals, and scoped expression evaluation
 over MCP.
 
-![Live terminal recording of glasspane debugging examples/buggy_aggregation.py](assets/demo.gif)
+![Live terminal recording of glasspane debugging examples/buggy_aggregation.py](https://david-engelmann.github.io/glasspane/assets/demo.gif)
 
 ```text
 ┌──────────────┐         ┌──────────────────────┐         ┌─────────────────────┐
@@ -35,7 +35,7 @@ debuggees never linger.
 
 ## 60-Second Demo: Catch the Bug on the First Pass
 
-Run [`examples/buggy_aggregation.py`](examples/buggy_aggregation.py) normally:
+Run [`examples/buggy_aggregation.py`](https://github.com/david-engelmann/glasspane/blob/main/examples/buggy_aggregation.py) normally:
 
 ```bash
 python examples/buggy_aggregation.py
@@ -80,7 +80,7 @@ to `o["value"] > threshold` instead of `>=` on line 25. For pure,
 side-effect-free inspection, use `debug_scopes` + `debug_variables` instead of
 `debug_evaluate`.
 
-See [`examples/README.md`](examples/README.md) for all 16 fixtures across Python (14 `buggy_*.py`), C (`buggy_total.c`), and Go (`buggy_total.go`).
+See [`examples/README.md`](https://github.com/david-engelmann/glasspane/blob/main/examples/README.md) for all 16 fixtures across Python (14 `buggy_*.py`), C (`buggy_total.c`), and Go (`buggy_total.go`).
 
 ---
 
@@ -221,7 +221,7 @@ args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
 
 ## Security & Safety
 
-See [SECURITY.md](SECURITY.md) for the full threat model and policy details.
+See [SECURITY.md](https://github.com/david-engelmann/glasspane/blob/main/SECURITY.md) for the full threat model and policy details.
 Highlights:
 
 - **`--allowed-root DIR`** (or `GLASSPANE_ALLOWED_ROOTS`): restricts launch
@@ -246,11 +246,11 @@ ruff check glasspane tests
 ruff format --check glasspane tests
 mypy glasspane
 pytest -v -m "not integration"   # unit + protocol + security tests
-pytest -v -m integration         # real debugpy + lldb-dap tests
+pytest -v -m integration         # real debugpy + lldb-dap + delve tests
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](https://github.com/david-engelmann/glasspane/blob/main/CONTRIBUTING.md), [CODE_OF_CONDUCT.md](https://github.com/david-engelmann/glasspane/blob/main/CODE_OF_CONDUCT.md), and [CHANGELOG.md](https://github.com/david-engelmann/glasspane/blob/main/CHANGELOG.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/david-engelmann/glasspane/blob/main/LICENSE).
