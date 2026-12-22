@@ -1,0 +1,30 @@
+name: HOL plugin release
+
+# Scans the self-contained plugin/ bundle with HOL Guard and HOL Plugin Kit,
+# attesting the evidence on GitHub and updating glasspane's HOL registry listing
+# for every tagged release (dispatched manually or after a tag release).
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: hol-plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+      security-events: write
+    uses: hashgraph-online/hol-guard/.github/workflows/plugin-release.yml@a72456acf9a16c461fc6d0a67ce34856fbd52f0e # v3.61.0
+    with:
+      plugin_dir: "plugin"
+      fail_on_severity: critical
+      upload_sarif: false
+      visibility: public
+      offer_line: false
