@@ -2,121 +2,238 @@
 
 > A pane through which an AI agent can see into a running program.
 
-A **Debug Adapter Protocol ↔ Model Context Protocol** bridge. Lets MCP-aware
-agents (Warp, Cursor, Claude Desktop, …) drive a real debugger — set
-breakpoints, step through code, evaluate expressions in scope — instead of
-guessing at runtime state.
+[![CI](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Today's coding agents debug by adding `print` statements, running, reading
-output, repeating. This is slow, low-fidelity, and loses information at every
-step. With this server, an agent can:
+A **Debug Adapter Protocol ↔ Model Context Protocol** bridge over stdio. Coding
+agents stop guessing with `print()` loops and drive a real debugger instead —
+breakpoints, stepping, stack frames, locals, and scoped expression evaluation
+over MCP.
 
-- Set a breakpoint at the line of a failing assertion
-- Launch the failing test under the debugger
-- When it pauses, evaluate any local variable in the frame
-- Step into the suspicious function call
-- Find the root cause in seconds rather than print-rounds
-
-#### Tools
-
-| Tool | DAP request | Purpose |
-|---|---|---|
-| `debug_launch(program, args, cwd, env)` | `launch` | Start a Python program under debugpy |
-| `debug_set_breakpoint(file, line, condition?)` | `setBreakpoints` | Place a breakpoint, optionally conditional |
-| `debug_list_breakpoints()` | (cached) | All breakpoints set this session |
-| `debug_continue()` | `continue` | Resume execution |
-| `debug_step_over()` / `step_in()` / `step_out()` | `next`/`stepIn`/`stepOut` | Single-step |
-| `debug_pause()` | `pause` | Asynchronously pause running execution |
-| `debug_evaluate(expression, frame_id?)` | `evaluate` | Evaluate an expression in scope |
-| `debug_stack_trace(thread_id?)` | `stackTrace` | Call stack of paused thread |
-| `debug_scopes(frame_id)` | `scopes` | Locals/globals/closure for a frame |
-| `debug_variables(variables_reference)` | `variables` | Expand a variable reference |
-| `debug_threads()` | `threads` | List running threads |
-| `debug_terminate()` | `disconnect` | End the debug session |
-
-#### Resources
-
-- `debug://session-state` — running / paused / terminated, plus `stopped` info
-- `debug://breakpoints` — all breakpoints, grouped by source
-- `debug://output/stdout` — captured program stdout
-- `debug://output/stderr` — captured program stderr
-
-#### Architecture
-
-```
-┌────────────────┐         ┌─────────────────────┐         ┌──────────────┐
-│  Agent         │  MCP    │  glasspane       │   DAP   │  debugpy     │
-│  (Warp / etc)  │◄───────►│  (FastMCP server)   │◄───────►│  (Python)    │
-└────────────────┘         └─────────────────────┘         └──────────────┘
+```text
+┌──────────────┐         ┌──────────────────────┐         ┌─────────────────────┐
+│  AI Agent    │  MCP    │  glasspane           │  DAP    │  debugpy.adapter    │
+│  Claude/     │◄───────►│  (FastMCP, stdio)    │◄───────►│  or lldb-dap        │
+│  Codex/Cursor│  stdio  │  timeouts + policy   │  stdio  │  (own process grp)  │
+└──────────────┘         └──────────────────────┘         └─────────────────────┘
 ```
 
-The bridge is language-agnostic at the architectural layer. v1 ships a
-`DebugpyAdapter`; later adapters target `lldb-dap` (C/C++/Rust),
-`vscode-js-debug` (JS/TS), `delve` (Go), JDB, etc.
+No listening TCP ports. No orphaned debuggees. Explicit `--allowed-root`
+workspace scoping and side-effect warnings baked into the tool contract.
 
-## Setup
+---
+
+## 60-Second Demo: Catch the Bug on the First Pass
+
+Run [`examples/buggy_aggregation.py`](examples/buggy_aggregation.py) normally:
 
 ```bash
-cd /Users/david/personal/glasspane
+python examples/buggy_aggregation.py
+# Expected total: 200
+# Got: 0
+```
+
+**Before (`print()` debugging):** edit file → add `print()` → rerun → read
+output → edit again → add another `print()` → rerun → remember to revert all
+the temporary prints.
+
+**After (`glasspane`):** zero edits, one breakpoint, root cause immediately:
+
+```text
+1. debug_launch(program=".../examples/buggy_aggregation.py", stop_on_entry=True)
+   → {"status": "running", "adapter": "debugpy", ...}
+
+2. debug_wait_for_stop(timeout_seconds=10.0)
+   → {"status": "paused", "stopped": {"thread_id": 1, "reason": "entry", ...}}
+
+3. debug_set_breakpoint(file=".../examples/buggy_aggregation.py", line=26)
+   → {"breakpoints": [{"line": 26, "verified": true, ...}]}
+
+4. debug_continue() → debug_wait_for_stop(timeout_seconds=10.0)
+   → {"status": "paused", "stopped": {"thread_id": 1, "reason": "breakpoint", ...}}
+
+5. debug_stack_trace()
+   → frame 2: aggregate_qualified_orders, line 26
+
+6. debug_evaluate(expression="filtered")
+   → {"result": "[]", "type": "list", ...}
+
+7. debug_evaluate(expression="orders")
+   → {"result": "[{'id': 'A', 'value': 100}, {'id': 'B', 'value': 100}, {'id': 'C', 'value': 50}]", "type": "list", ...}
+
+8. debug_terminate()
+   → {"status": "terminated", "exit_code": 247}
+```
+
+`orders` has two items worth `100`, yet `filtered` is `[]` — pointing straight
+to `o["value"] > threshold` instead of `>=` on line 25. For pure,
+side-effect-free inspection, use `debug_scopes` + `debug_variables` instead of
+`debug_evaluate`.
+
+Other included fixtures:
+- [`examples/buggy_recursion.py`](examples/buggy_recursion.py) — mutable default argument across recursive calls
+- [`examples/buggy_state_machine.py`](examples/buggy_state_machine.py) — missing `complete` → `done` transition
+- [`examples/buggy_total.c`](examples/buggy_total.c) — off-by-one loop verified live with `lldb-dap`
+
+---
+
+## Verified Adapter Matrix
+
+Only adapters with passing end-to-end integration tests are marked **Verified**.
+
+| Language / Runtime | Adapter | Transport | Status | Tested With |
+|---|---|---|---|---|
+| **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified** | `tests/test_debugpy_integration.py` (macOS Python 3.14, `debugpy` 1.8.20) |
+| **C** | `lldb-dap` | stdio | **Verified (macOS)** | `tests/test_lldb_integration.py` (Xcode 16.4 `lldb-dap`, `cc -g -O0`) |
+| C++ / Rust | `lldb-dap` | stdio | Untested | Same `lldb-dap` adapter; no integration test run yet |
+| Go | `delve` (`dlv`) | — | Planned | Not implemented |
+| Node.js / TypeScript | `vscode-js-debug` | — | Planned | Not implemented |
+
+Check what is installed on your machine:
+
+```bash
+glasspane doctor
+```
+
+---
+
+## Install
+
+`glasspane` is not yet published on PyPI. Install directly from GitHub or from
+a local clone:
+
+```bash
+# Local development install
+git clone https://github.com/david-engelmann/glasspane.git
+cd glasspane
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e '.[dev]'
+
+# Or install the package from Git
+pip install git+https://github.com/david-engelmann/glasspane.git
 ```
 
-## Running
+Requires Python `>=3.10`. `debugpy` is installed automatically; `lldb-dap`
+comes from Xcode Command Line Tools on macOS or the `lldb` package on Linux.
 
-### Standalone
+---
+
+## Configure Your MCP Client
+
+Use `glasspane mcp-config` to generate exact snippets with your active Python
+interpreter and `--allowed-root` scoping:
 
 ```bash
-python -m glasspane.server
+glasspane mcp-config --client claude-code --allowed-root /path/to/repo
+glasspane mcp-config --client codex       --allowed-root /path/to/repo
+glasspane mcp-config --client cursor      --allowed-root /path/to/repo
+glasspane mcp-config --client warp        --allowed-root /path/to/repo
 ```
 
-The server speaks MCP over stdio. Pair it with any MCP client.
+### Claude Code
 
-### In Warp (`~/.warp/.mcp.json`)
+```bash
+claude mcp add glasspane -- /path/to/glasspane/.venv/bin/python -m glasspane.server --allowed-root /path/to/repo
+```
+
+### Codex (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.glasspane]
+command = "/path/to/glasspane/.venv/bin/python"
+args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
+```
+
+### Cursor (`.cursor/mcp.json`)
 
 ```json
 {
-  "glasspane": {
-    "command": "/Users/david/personal/glasspane/.venv/bin/python",
-    "args": ["-m", "glasspane.server"]
+  "mcpServers": {
+    "glasspane": {
+      "command": "/path/to/glasspane/.venv/bin/python",
+      "args": ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
+    }
   }
 }
 ```
 
-### Smoke test against an example bug
+### Warp (`~/.warp/.mcp.json`)
 
-```bash
-# Run normally to see the bug:
-python examples/buggy_aggregation.py
-# Expected total: 250
-# Got: 0
-
-# Then ask an agent: "Use glasspane to find the bug in
-# examples/buggy_aggregation.py and explain it." The agent should:
-#   1. debug_launch the file
-#   2. debug_set_breakpoint at line 27 (`total = sum(...)`)
-#   3. debug_continue
-#   4. debug_evaluate("filtered") -> []
-#   5. debug_evaluate("orders")    -> [{value: 100}, ...]
-#   6. notice the > vs >= mismatch on line 25
+```json
+{
+  "glasspane": {
+    "command": "/path/to/glasspane/.venv/bin/python",
+    "args": ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
+  }
+}
 ```
 
-## Tests
+---
+
+## MCP Tools & Resources
+
+### Tools
+
+| Tool | DAP request | Purpose | Safety |
+|---|---|---|---|
+| `debug_launch(program, args?, cwd?, env?, adapter?, stop_on_entry?)` | `launch` | Launch a program under `debugpy` or `lldb-dap` | Destructive; scoped by `--allowed-root` |
+| `debug_set_breakpoint(file, line, condition?)` | `setBreakpoints` | Place or update a line breakpoint (optional condition) | Destructive when `condition` is set |
+| `debug_remove_breakpoint(file, line)` | `setBreakpoints` | Remove a breakpoint at `(file, line)` | Stateful |
+| `debug_clear_breakpoints(file?)` | `setBreakpoints` | Clear breakpoints in one file or all files | Stateful |
+| `debug_list_breakpoints()` | (cached) | List all breakpoints grouped by file | Read-only |
+| `debug_wait_for_stop(timeout_seconds?)` | (event wait) | Block until paused or terminated (bounded timeout) | Stateful |
+| `debug_continue()` | `continue` | Resume execution | Stateful |
+| `debug_step_over()` / `debug_step_in()` / `debug_step_out()` | `next`/`stepIn`/`stepOut` | Single-step execution | Stateful |
+| `debug_pause(thread_id?)` | `pause` | Interrupt running execution (auto-discovers thread ID) | Stateful |
+| `debug_evaluate(expression, frame_id?, context?)` | `evaluate` | Evaluate an expression in scope (`context="watch"` default) | Destructive; can have side effects |
+| `debug_stack_trace(thread_id?)` | `stackTrace` | Call stack of the paused thread | Read-only |
+| `debug_scopes(frame_id)` | `scopes` | Locals/globals/closure scopes for a frame | Read-only |
+| `debug_variables(variables_reference)` | `variables` | Expand a scope or compound variable | Read-only |
+| `debug_threads()` | `threads` | List running threads | Read-only |
+| `debug_terminate()` | `disconnect` | Disconnect and terminate the full process group | Destructive |
+
+### Resources
+
+- `debug://session-state` — state (`no_session` / `running` / `paused` / `terminated`), adapter, target, stopped info, exit code, disconnect reason, truncation flags
+- `debug://breakpoints` — active breakpoints grouped by canonical file path
+- `debug://output/stdout` — captured stdout (bounded ring buffer, default 1 MiB)
+- `debug://output/stderr` — captured stderr (bounded ring buffer, default 1 MiB)
+
+---
+
+## Security & Safety
+
+See [SECURITY.md](SECURITY.md) for the full threat model and policy details.
+Highlights:
+
+- **`--allowed-root DIR`** (or `GLASSPANE_ALLOWED_ROOTS`): restricts launch
+  targets, `cwd`, and breakpoint paths after symlink resolution.
+- **`debug_evaluate` defaults to `context="watch"`**: Python assignment
+  statements are rejected unless you explicitly restart with `--allow-repl` (or
+  `GLASSPANE_ALLOW_REPL=1`). Function calls and expressions can still have side
+  effects — prefer `debug_scopes` + `debug_variables` for pure reads.
+- **No lingering processes**: adapters run in their own POSIX process group
+  and are terminated and reaped on errors, timeouts, `debug_terminate`, and
+  server shutdown.
+- **Bounded protocol handling**: per-request DAP timeouts (`--timeout`,
+  default `30s`), framing/JSON limits (`16 MiB` max body), reverse-request
+  rejection, and drained bounded output buffers (`--max-output-bytes`).
+
+---
+
+## Development
 
 ```bash
-pytest                              # unit + integration tests
-pytest -k 'not integration'         # unit only (no debugpy spawn)
+ruff check glasspane tests
+ruff format --check glasspane tests
+mypy glasspane
+pytest -v -m "not integration"   # unit + protocol + security tests
+pytest -v -m integration         # real debugpy + lldb-dap tests
 ```
 
-The unit tests stub the DAP transport with in-memory streams. The integration
-test spawns a real `debugpy` subprocess and runs through a paused → evaluate →
-continue cycle on `examples/buggy_aggregation.py`.
-
-## Status
-
-v1 — Python only via debugpy. Multi-language adapters are designed-for but not
-shipped.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

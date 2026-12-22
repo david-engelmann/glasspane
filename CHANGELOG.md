@@ -1,0 +1,66 @@
+# Changelog
+
+All notable changes to `glasspane` are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-22
+
+### Added
+- **`LldbDapAdapter`** (`glasspane/adapters/lldb_dap_adapter.py`): stdio DAP
+  adapter for native debug binaries via `lldb-dap`, verified end-to-end on C
+  (`examples/buggy_total.c`) on macOS with Xcode `lldb-dap`.
+- **Security & validation layer** (`glasspane/security.py`): `LaunchPolicy`,
+  optional `--allowed-root` / `GLASSPANE_ALLOWED_ROOTS` workspace scoping with
+  symlink resolution, regular-file/`cwd` checks, `env`/`args`/`line`/`timeout`
+  validation, and `BoundedOutputBuffer`.
+- **Lifecycle & inspection MCP tools**: `debug_wait_for_stop`,
+  `debug_remove_breakpoint`, `debug_clear_breakpoints`, `adapter` and
+  `stop_on_entry` parameters on `debug_launch`, and `ToolAnnotations` across
+  every tool.
+- **CLI subcommands**: `glasspane mcp-config --client {claude-code,codex,cursor,warp}`
+  and `glasspane doctor`.
+- **CI & release workflows**: `.github/workflows/ci.yml` (Ubuntu Python
+  3.10–3.13, `ruff`, `mypy`, `pip-audit`, wheel/sdist checks, Linux `lldb`
+  probe, and decoupled advisory `macos-latest`) and
+  `.github/workflows/release.yml` (tag build + GitHub Release checksums +
+  opt-in PyPI Trusted Publishing).
+- **Community & safety docs**: `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`,
+  and refreshed `README.md` with 60-second demo and tested adapter matrix.
+
+### Changed
+- **Breaking (safer default):** `debug_evaluate` now defaults to
+  `context="watch"` (rejecting assignment statements in Python) instead of
+  `"repl"`; `context="repl"` requires explicit `--allow-repl` /
+  `GLASSPANE_ALLOW_REPL=1`.
+- Switched `DebugpyAdapter` from `debugpy --listen` (loopback TCP + `attach`)
+  to `python -m debugpy.adapter` (stdio + `launch`), eliminating listening
+  sockets and enabling reliable `stop_on_entry=True`.
+- `DebugSession.set_breakpoint` now normalizes paths and updates existing
+  breakpoints at the same line instead of duplicating them.
+- `DebugSession.evaluate` resolves the top frame ID when omitted instead of
+  sending `"frameId": null`.
+- `DebugSession.pause` queries `threads` to pick a real thread ID when none is
+  known instead of guessing `1`.
+- Removed the broken `glasspane-prompts = "server:main"` console script entry
+  point from `pyproject.toml`.
+
+### Fixed
+- Fixed orphan subprocess leaks on failed launch/connect by running adapters in
+  dedicated process groups and reaping them on errors, timeouts, `terminate`,
+  and FastMCP lifespan shutdown.
+- Fixed potential pipe-fill deadlocks by draining subprocess streams into
+  bounded buffers.
+- Added per-request DAP timeouts, serialized writes, header/body framing
+  limits, JSON object validation, reverse-request error responses, and
+  disconnect callbacks that wake `wait_for_stop` immediately.
+- Fixed `DAPClient.request(..., timeout=None)` silently falling back to the
+  default request timeout on held `launch` requests.
+- Fixed off-by-one line numbers in `examples/buggy_aggregation.py`,
+  `examples/buggy_recursion.py`, and `examples/buggy_state_machine.py` docstrings.
+
+## [0.1.0] - 2026-05-08
+
+### Added
+- Initial DAP-to-MCP FastMCP server with `DebugpyAdapter`, `DAPClient`,
+  `DebugSession`, Python demo fixtures, and unit/integration tests.
