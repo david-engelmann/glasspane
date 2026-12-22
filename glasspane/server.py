@@ -133,11 +133,12 @@ async def debug_launch(
     pause before line 1 so breakpoints can be set with zero race condition.
 
     Args:
-        program: path to the script (`debugpy`) or compiled debug binary (`lldb-dap`).
+        program: path to a script (`debugpy`), debug binary (`lldb-dap`), or
+            Go source/binary (`delve`).
         args: extra command-line arguments passed to the debuggee.
         cwd: working directory; defaults to the program's parent directory.
         env: extra environment variables merged on top of the inherited env.
-        adapter: DAP adapter to use (`debugpy` or `lldb-dap`).
+        adapter: DAP adapter to use (`debugpy`, `lldb-dap`, or `delve`).
         stop_on_entry: pause at entry before running user code.
     """
     global _session

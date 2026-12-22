@@ -139,4 +139,5 @@ def test_doctor_report_is_honest_about_planned_adapters():
     report = _format_doctor_report()
     assert "debugpy:" in report
     assert "lldb-dap:" in report
+    assert "delve:" in report
     assert "planned (not implemented)" in report
