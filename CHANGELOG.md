@@ -4,6 +4,12 @@ All notable changes to `glasspane` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-22
+
+### Fixed
+- Excluded `dist/SHA256SUMS.txt` from the `pypi-publish` job before running
+  `pypa/gh-action-pypi-publish` (kept on the GitHub Release).
+
 ## [0.2.3] - 2026-12-22
 
 ### Added

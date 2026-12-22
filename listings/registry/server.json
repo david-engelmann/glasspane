@@ -3,7 +3,7 @@
   "name": "io.github.david-engelmann/glasspane",
   "title": "glasspane: DAP-to-MCP live debugger bridge",
   "description": "DAP-to-MCP debugger bridge for AI agents: breakpoints, stepping, and locals in Py/C/Go.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "repository": {
     "source": "github",
     "url": "https://github.com/david-engelmann/glasspane"
@@ -23,7 +23,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/david-engelmann/glasspane-mcp:v0.2.3",
+      "identifier": "ghcr.io/david-engelmann/glasspane-mcp:v0.2.4",
       "transport": {
         "type": "stdio"
       }
