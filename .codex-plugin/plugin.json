@@ -1,6 +1,6 @@
 {
   "name": "glasspane",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "DAP-to-MCP bridge giving coding agents real breakpoints, stepping, stack frames, and variable inspection across Python (debugpy), C (lldb-dap), and Go (delve).",
   "author": {
     "name": "david-engelmann",

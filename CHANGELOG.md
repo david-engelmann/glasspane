@@ -4,6 +4,13 @@ All notable changes to `glasspane` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-22
+
+### Fixed
+- Added `LABEL io.modelcontextprotocol.server.name="io.github.david-engelmann/glasspane"`
+  to `Dockerfile` and shortened `listings/registry/server.json` description to
+  satisfy official Model Context Protocol Registry ownership and schema checks.
+
 ## [0.2.1] - 2026-12-22
 
 ### Added
