@@ -48,10 +48,9 @@ jobs:
       - run: pytest -v tests/test_debugpy_integration.py
 
   lldb-linux:
-    name: lldb-dap Integration (ubuntu, advisory)
+    name: lldb-dap Integration (ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -84,6 +83,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "stable"
+          cache: false
       - run: go install github.com/go-delve/delve/cmd/dlv@latest
       - run: python -m pip install --upgrade pip
       - run: pip install -e '.[dev]'
@@ -104,19 +104,3 @@ jobs:
       - run: python -m build
       - run: twine check dist/*
       - run: pip-audit --skip-editable
-
-  macos-advisory:
-    name: Tests (macOS, advisory)
-    # Decoupled from required checks/publishes to avoid hosted macOS capacity cancellations.
-    runs-on: macos-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: pip install -e '.[dev]'
-      - run: glasspane doctor
-      - run: pytest -v

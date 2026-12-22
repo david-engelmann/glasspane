@@ -1,0 +1,27 @@
+name: macOS Advisory
+
+# Isolated from CI and Release so hosted macOS runner capacity cancellations
+# never turn the CI badge or release workflow red.
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-tests:
+    name: Tests (macOS, advisory)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e '.[dev]'
+      - run: glasspane doctor
+      - run: pytest -v
