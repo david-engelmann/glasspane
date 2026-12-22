@@ -123,6 +123,8 @@
       <div class="cta">
         <a class="btn primary" href="https://github.com/david-engelmann/glasspane">View on GitHub</a>
         <a class="btn" href="#setup">Configure MCP Client</a>
+        <a class="btn" href="https://pypi.org/project/glasspane/">PyPI</a>
+        <a class="btn" href="https://glama.ai/mcp/servers/david-engelmann/glasspane">Glama</a>
         <a class="btn" href="https://github.com/david-engelmann/glasspane/releases">Releases</a>
         <a class="btn" href="https://registry.modelcontextprotocol.io/v0/servers?search=glasspane">MCP Registry</a>
         <a class="btn" href="https://github.com/david-engelmann/glasspane/attestations/85381710">HOL Guard: A (100/100)</a>
@@ -203,7 +205,7 @@
 
   <script>
     const SNIPPETS = {
-      install: `pip install git+https://github.com/david-engelmann/glasspane.git
+      install: `pip install glasspane
 glasspane doctor
 glasspane mcp-config --client claude-code --allowed-root /path/to/repo`,
       claude: `claude mcp add glasspane -- /path/to/.venv/bin/python -m glasspane.server --allowed-root /path/to/repo`,

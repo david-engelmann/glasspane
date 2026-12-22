@@ -3,8 +3,10 @@
 > A pane through which an AI agent can see into a running program.
 
 [![CI](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/glasspane/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/glasspane)](https://pypi.org/project/glasspane/)
 [![Release](https://img.shields.io/github/v/release/david-engelmann/glasspane)](https://github.com/david-engelmann/glasspane/releases/latest)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.david--engelmann%2Fglasspane-0f172a)](https://registry.modelcontextprotocol.io/v0/servers?search=glasspane)
+[![Glama](https://img.shields.io/badge/Glama-verified-22c55e)](https://glama.ai/mcp/servers/david-engelmann/glasspane)
 [![HOL Guard](https://img.shields.io/badge/HOL%20Guard-A%20(100%2F100)-22c55e)](https://github.com/david-engelmann/glasspane/attestations/85381710)
 [![Docs](https://img.shields.io/badge/docs-github%20pages-2dd4bf)](https://david-engelmann.github.io/glasspane/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
@@ -104,19 +106,18 @@ glasspane doctor
 
 ## Install
 
-`glasspane` is not yet published on PyPI. Install directly from GitHub or from
-a local clone:
+Install from PyPI, from source, or via the GHCR OCI image:
 
 ```bash
+# PyPI
+pip install glasspane
+
 # Local development install
 git clone https://github.com/david-engelmann/glasspane.git
 cd glasspane
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e '.[dev]'
-
-# Or install the package from Git
-pip install git+https://github.com/david-engelmann/glasspane.git
 
 # Or pull the OCI image (includes debugpy + lldb-dap)
 docker pull ghcr.io/david-engelmann/glasspane-mcp:latest
@@ -126,9 +127,11 @@ Requires Python `>=3.10`. `debugpy` is installed automatically; `lldb-dap`
 comes from Xcode Command Line Tools on macOS or the `lldb` package on Linux.
 
 Published distribution surfaces:
+- **PyPI:** `pip install glasspane` ([pypi.org/project/glasspane](https://pypi.org/project/glasspane/))
 - **GitHub Releases:** wheel, sdist, and `SHA256SUMS.txt` on every `v*` tag
 - **GHCR OCI image:** `ghcr.io/david-engelmann/glasspane-mcp:latest` (`debugpy` + `lldb-dap`)
 - **Official MCP Registry:** `io.github.david-engelmann/glasspane`
+- **Glama:** [glama.ai/mcp/servers/david-engelmann/glasspane](https://glama.ai/mcp/servers/david-engelmann/glasspane)
 - **Plugin manifests:** `plugin.json`, `.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`, `gemini-extension.json`, and self-contained `plugin/` bundle (HOL Guard `A` / `100/100`, Sigstore-attested)
 
 ---

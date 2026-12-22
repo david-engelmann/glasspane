@@ -4,6 +4,22 @@ All notable changes to `glasspane` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-22
+
+### Added
+- **PyPI Trusted Publishing** (`pip install glasspane`) configured for
+  `david-engelmann/glasspane` (`release.yml`, environment `pypi`).
+- **Glama MCP Directory listing** verified live at
+  `https://glama.ai/mcp/servers/david-engelmann/glasspane`.
+- **HOL (`hol.org`) self-contained `plugin/` bundle** and
+  `.github/workflows/hol-plugin-release.yml` (HOL Guard `SCORE: 100`,
+  `GRADE: A`, Sigstore-attested).
+
+### Changed
+- Updated `README.md`, `docs/index.html`, and `plugin/README.md` with
+  `pip install glasspane`, PyPI and Glama badges/links, Official MCP Registry
+  link, and HOL Guard Grade A attestation link.
+
 ## [0.2.2] - 2026-12-22
 
 ### Fixed

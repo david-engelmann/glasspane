@@ -11,7 +11,7 @@ The plugin runs `glasspane` over stdio, so `glasspane` must be installed on
 your `PATH` (requires Python >=3.10):
 
 ```sh
-pip install git+https://github.com/david-engelmann/glasspane.git
+pip install glasspane
 glasspane doctor
 ```
 
