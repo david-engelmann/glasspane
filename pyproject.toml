@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Software Development :: Debuggers",
 ]
 dependencies = [
-    "mcp[cli]>=1.30.0,<2",
+    "mcp[cli]>=1.30.0,<3",
     "debugpy>=1.8.0",
 ]
 

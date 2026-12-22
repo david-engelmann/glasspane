@@ -1,4 +1,4 @@
 # Runtime dependencies are defined in pyproject.toml.
 # Prefer: pip install -e '.[dev]'
-mcp[cli]>=1.30.0,<2
+mcp[cli]>=1.30.0,<3
 debugpy>=1.8.0
