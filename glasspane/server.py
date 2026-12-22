@@ -1,39 +1,80 @@
 """FastMCP server exposing DAP debugger tools to MCP-aware agents.
 
-Wire it up in `~/.warp/.mcp.json` (or any MCP client config) like:
+Run over stdio (default):
+    glasspane
+    python -m glasspane.server
 
-    {
-      "glasspane": {
-        "command": "/Users/david/personal/glasspane/.venv/bin/python",
-        "args": ["-m", "glasspane.server"]
-      }
-    }
+Print client configuration snippets:
+    glasspane mcp-config --client claude-code --allowed-root /path/to/repo
 
-Single-session model for v1: one agent, one debug session at a time. Concurrent
-sessions / multi-process debug graphs are out of scope until the underlying
-state model has clearly outgrown the simple lifecycle.
+Inspect available DAP adapters:
+    glasspane doctor
+
+Single-session model: one agent, one active debug session at a time.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
 import logging
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
+from .adapters import SUPPORTED_ADAPTERS, create_adapter, list_adapter_status
+from .security import (
+    DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_REQUEST_TIMEOUT,
+    LaunchPolicy,
+)
 from .session import (
+    SESSION_STATE_TERMINATED,
     DebugSession,
     NoActiveSessionError,
-    SessionNotPausedError,
-    SESSION_STATE_TERMINATED,
 )
 
 logger = logging.getLogger(__name__)
 
-mcp = FastMCP("glasspane")
 _state_lock = asyncio.Lock()
 _session: DebugSession | None = None
+_policy: LaunchPolicy = LaunchPolicy.from_env()
+
+
+def configure_policy(policy: LaunchPolicy) -> None:
+    """Update the active launch policy used by subsequent `debug_launch` calls."""
+    global _policy
+    _policy = policy
+
+
+def get_policy() -> LaunchPolicy:
+    return _policy
+
+
+async def _shutdown_active_session() -> None:
+    global _session
+    async with _state_lock:
+        session = _session
+        _session = None
+    if session is not None:
+        await session.close()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastMCP) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        await _shutdown_active_session()
+
+
+mcp = FastMCP("glasspane", lifespan=_lifespan)
 
 
 def _format_error(exc: Exception) -> dict[str, Any]:
@@ -42,50 +83,91 @@ def _format_error(exc: Exception) -> dict[str, Any]:
 
 async def _require_session() -> DebugSession:
     if _session is None or _session.state == SESSION_STATE_TERMINATED:
-        raise NoActiveSessionError(
-            "No active debug session. Call `debug_launch` first."
-        )
+        raise NoActiveSessionError("No active debug session. Call `debug_launch` first.")
     return _session
+
+
+_READ_ONLY_LOCAL = ToolAnnotations(
+    readOnlyHint=True,
+    destructiveHint=False,
+    idempotentHint=True,
+    openWorldHint=False,
+)
+_EXECUTE_TOOL = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=True,
+    idempotentHint=False,
+    openWorldHint=True,
+)
+_STATEFUL_DEBUG = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=False,
+    idempotentHint=False,
+    openWorldHint=False,
+)
+_TERMINATE_TOOL = ToolAnnotations(
+    readOnlyHint=False,
+    destructiveHint=True,
+    idempotentHint=False,
+    openWorldHint=False,
+)
 
 
 # ---------------------------------------------------------------------- tools
 
 
-@mcp.tool()
+@mcp.tool(annotations=_EXECUTE_TOOL)
 async def debug_launch(
     program: str,
     args: list[str] | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    adapter: str = "debugpy",
+    stop_on_entry: bool = False,
 ) -> dict:
-    """Launch a Python program under debugpy.
+    """Launch a local program under a DAP debugger (executes target code).
+
+    Safety: spawns a local subprocess in its own process group. If glasspane is
+    configured with `--allowed-root` (or `GLASSPANE_ALLOWED_ROOTS`), `program`
+    and `cwd` must resolve inside an allowed root. Pass `stop_on_entry=True` to
+    pause before line 1 so breakpoints can be set with zero race condition.
 
     Args:
-        program: absolute path to the .py file to run.
-        args: extra command-line arguments to pass to the program.
-        cwd: working directory; defaults to the program's directory.
-        env: extra environment variables (merged on top of the inherited env).
-
-    Returns the adapter's reported capabilities and the new session state.
-    The program runs until it hits a breakpoint, calls `pause()`, or exits.
+        program: path to the script (`debugpy`) or compiled debug binary (`lldb-dap`).
+        args: extra command-line arguments passed to the debuggee.
+        cwd: working directory; defaults to the program's parent directory.
+        env: extra environment variables merged on top of the inherited env.
+        adapter: DAP adapter to use (`debugpy` or `lldb-dap`).
+        stop_on_entry: pause at entry before running user code.
     """
     global _session
     async with _state_lock:
-        if _session is not None and _session.state != SESSION_STATE_TERMINATED:
-            await _session.close()
-        _session = DebugSession()
-        try:
-            return await _session.start(program, args=args, cwd=cwd, env=env)
-        except Exception as exc:  # noqa: BLE001
-            await _session.close()
+        if _session is not None:
+            previous = _session
             _session = None
+            await previous.close()
+        try:
+            adapter_impl = create_adapter(adapter)
+            session = DebugSession(adapter=adapter_impl, policy=_policy)
+            result = await session.start(
+                program,
+                args=args,
+                cwd=cwd,
+                env=env,
+                stop_on_entry=stop_on_entry,
+            )
+            _session = session
+            return result
+        except Exception as exc:  # noqa: BLE001
             return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_EXECUTE_TOOL)
 async def debug_set_breakpoint(file: str, line: int, condition: str | None = None) -> dict:
-    """Place (or update) a breakpoint. `condition` is a Python expression
-    evaluated in the breakpoint's scope; the debugger pauses only when it's truthy.
+    """Place or update a breakpoint at `(file, line)`.
+
+    Warning: `condition` is evaluated inside the running debuggee whenever the
+    line is reached and can execute arbitrary code or mutate program state.
     """
     try:
         session = await _require_session()
@@ -94,7 +176,27 @@ async def debug_set_breakpoint(file: str, line: int, condition: str | None = Non
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_STATEFUL_DEBUG)
+async def debug_remove_breakpoint(file: str, line: int) -> dict:
+    """Remove a previously set breakpoint at `(file, line)`."""
+    try:
+        session = await _require_session()
+        return await session.remove_breakpoint(file, line)
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_STATEFUL_DEBUG)
+async def debug_clear_breakpoints(file: str | None = None) -> dict:
+    """Clear breakpoints in `file`, or across all files when omitted."""
+    try:
+        session = await _require_session()
+        return await session.clear_breakpoints(file)
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
 async def debug_list_breakpoints() -> dict:
     """List all breakpoints set in this session, grouped by source file."""
     try:
@@ -104,7 +206,17 @@ async def debug_list_breakpoints() -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_STATEFUL_DEBUG)
+async def debug_wait_for_stop(timeout_seconds: float | None = None) -> dict:
+    """Wait until the debuggee pauses (breakpoint, step, exception) or terminates."""
+    try:
+        session = await _require_session()
+        return await session.wait_for_stop(timeout_seconds)
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_STATEFUL_DEBUG)
 async def debug_continue() -> dict:
     """Resume execution until the next breakpoint, exception, or program exit."""
     try:
@@ -114,7 +226,7 @@ async def debug_continue() -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_STATEFUL_DEBUG)
 async def debug_step_over() -> dict:
     """Execute the next source line, stepping over function calls."""
     try:
@@ -124,7 +236,7 @@ async def debug_step_over() -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_STATEFUL_DEBUG)
 async def debug_step_in() -> dict:
     """Step into the next function call on the current line."""
     try:
@@ -134,7 +246,7 @@ async def debug_step_in() -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_STATEFUL_DEBUG)
 async def debug_step_out() -> dict:
     """Run until the current function returns, then pause in the caller."""
     try:
@@ -144,32 +256,41 @@ async def debug_step_out() -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
-async def debug_pause() -> dict:
+@mcp.tool(annotations=_STATEFUL_DEBUG)
+async def debug_pause(thread_id: int | None = None) -> dict:
     """Asynchronously interrupt running execution."""
     try:
         session = await _require_session()
-        return await session.pause()
+        return await session.pause(thread_id)
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
 
-@mcp.tool()
-async def debug_evaluate(expression: str, frame_id: int | None = None) -> dict:
-    """Evaluate a Python expression in the paused program's scope.
+@mcp.tool(annotations=_EXECUTE_TOOL)
+async def debug_evaluate(
+    expression: str,
+    frame_id: int | None = None,
+    context: str = "watch",
+) -> dict:
+    """Evaluate an expression in the paused program's scope.
 
-    `frame_id` defaults to the topmost frame on the stopped thread. Pass an
-    explicit `frame_id` (from `debug_stack_trace`) to evaluate in a caller
-    frame instead.
+    Warning: evaluation executes inside the paused debuggee process and CAN
+    have side effects (calling functions, mutating objects, I/O). Defaults to
+    `context="watch"`, which rejects assignment statements in Python (`debugpy`);
+    `context="repl"` (full statement execution) is disabled unless glasspane is
+    started with `--allow-repl` (or `GLASSPANE_ALLOW_REPL=1`).
+
+    Prefer `debug_scopes` + `debug_variables` for pure, side-effect-free
+    inspection of locals and globals.
     """
     try:
         session = await _require_session()
-        return await session.evaluate(expression, frame_id)
+        return await session.evaluate(expression, frame_id, context=context)
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
 async def debug_stack_trace(thread_id: int | None = None) -> dict:
     """Get the current call stack of the paused thread."""
     try:
@@ -179,9 +300,9 @@ async def debug_stack_trace(thread_id: int | None = None) -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
 async def debug_scopes(frame_id: int) -> dict:
-    """List variable scopes (Locals, Globals, …) for a stack frame."""
+    """List variable scopes (Locals, Globals, ...) for a stack frame."""
     try:
         session = await _require_session()
         return await session.scopes(frame_id)
@@ -189,9 +310,9 @@ async def debug_scopes(frame_id: int) -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
 async def debug_variables(variables_reference: int) -> dict:
-    """Expand a variable reference (from a scope or a parent variable)."""
+    """Expand a variable reference (from a scope or parent variable)."""
     try:
         session = await _require_session()
         return await session.variables(variables_reference)
@@ -199,7 +320,7 @@ async def debug_variables(variables_reference: int) -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
 async def debug_threads() -> dict:
     """List the program's threads (id + name)."""
     try:
@@ -209,17 +330,20 @@ async def debug_threads() -> dict:
         return _format_error(exc)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_TERMINATE_TOOL)
 async def debug_terminate() -> dict:
-    """End the debug session and kill the program."""
+    """End the debug session and terminate the debuggee process group."""
     global _session
-    try:
-        session = await _require_session()
-        result = await session.terminate()
-        _session = None
-        return result
-    except Exception as exc:  # noqa: BLE001
-        return _format_error(exc)
+    async with _state_lock:
+        try:
+            session = await _require_session()
+            result = await session.terminate()
+            _session = None
+            return result
+        except Exception as exc:  # noqa: BLE001
+            if _session is not None and _session.state == SESSION_STATE_TERMINATED:
+                _session = None
+            return _format_error(exc)
 
 
 # ---------------------------------------------------------------------- resources
@@ -228,10 +352,13 @@ async def debug_terminate() -> dict:
 @mcp.resource("debug://session-state")
 async def resource_session_state() -> str:
     if _session is None:
-        return '{"state": "no_session"}'
+        return json.dumps({"state": "no_session"})
     return _json(
         {
             "state": _session.state,
+            "adapter": _session.adapter.adapter_id,
+            "program": _session.program,
+            "cwd": _session.cwd,
             "stopped": (
                 {
                     "thread_id": _session.stopped.thread_id,
@@ -243,6 +370,9 @@ async def resource_session_state() -> str:
                 else None
             ),
             "exit_code": _session.exit_code,
+            "disconnect_reason": _session.disconnect_reason,
+            "stdout_truncated": _session.stdout_truncated,
+            "stderr_truncated": _session.stderr_truncated,
         }
     )
 
@@ -250,7 +380,7 @@ async def resource_session_state() -> str:
 @mcp.resource("debug://breakpoints")
 async def resource_breakpoints() -> str:
     if _session is None:
-        return '{"breakpoints": {}}'
+        return json.dumps({"breakpoints": {}})
     return _json({"breakpoints": _session.breakpoints})
 
 
@@ -258,26 +388,167 @@ async def resource_breakpoints() -> str:
 async def resource_output_stdout() -> str:
     if _session is None:
         return ""
-    return "".join(_session.output_stdout)
+    return _session.stdout_text
 
 
 @mcp.resource("debug://output/stderr")
 async def resource_output_stderr() -> str:
     if _session is None:
         return ""
-    return "".join(_session.output_stderr)
+    return _session.stderr_text
 
 
-# ---------------------------------------------------------------------- helpers
+# ---------------------------------------------------------------------- CLI
+
+
+def build_mcp_config(
+    client: str,
+    *,
+    python_executable: str | None = None,
+    allowed_roots: list[str] | None = None,
+    timeout: float | None = None,
+    allow_repl: bool = False,
+) -> str:
+    """Render copy-paste MCP configuration for a supported client."""
+    command = python_executable or sys.executable
+    args = ["-m", "glasspane.server"]
+    for root in allowed_roots or []:
+        args.extend(["--allowed-root", str(Path(root).expanduser().resolve())])
+    if timeout is not None:
+        args.extend(["--timeout", str(timeout)])
+    if allow_repl:
+        args.append("--allow-repl")
+
+    normalized = client.strip().lower()
+    if normalized == "claude-code":
+        quoted_args = " ".join(json.dumps(arg) for arg in args)
+        return f"claude mcp add glasspane -- {json.dumps(command)} {quoted_args}"
+    if normalized == "codex":
+        toml_args = ", ".join(json.dumps(arg) for arg in args)
+        return f"[mcp_servers.glasspane]\ncommand = {json.dumps(command)}\nargs = [{toml_args}]"
+    if normalized == "cursor":
+        return json.dumps(
+            {"mcpServers": {"glasspane": {"command": command, "args": args}}},
+            indent=2,
+        )
+    if normalized == "warp":
+        return json.dumps(
+            {"glasspane": {"command": command, "args": args}},
+            indent=2,
+        )
+    raise ValueError(
+        f"Unsupported client {client!r}. Choose from: claude-code, codex, cursor, warp"
+    )
+
+
+def _format_doctor_report() -> str:
+    lines = [
+        f"glasspane doctor (Python {sys.version.split()[0]}, {sys.platform})",
+        f"supported adapters: {', '.join(SUPPORTED_ADAPTERS)}",
+        "",
+    ]
+    for entry in list_adapter_status():
+        state = "available" if entry["available"] else "missing"
+        exe = f" ({entry['executable']})" if entry["executable"] else ""
+        lines.append(
+            f"- {entry['adapter']}: {state}{exe} | {entry['languages']} | {entry['status']}"
+        )
+    return "\n".join(lines)
 
 
 def _json(value: Any) -> str:
-    import json
-
     return json.dumps(value, default=str)
 
 
-def main() -> None:
+def _add_server_policy_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allowed-root",
+        action="append",
+        dest="allowed_roots",
+        metavar="DIR",
+        help="Restrict debug_launch targets, cwd, and breakpoints to DIR (repeatable).",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help=f"Per-request DAP timeout (default: {DEFAULT_REQUEST_TIMEOUT:.0f}s).",
+    )
+    parser.add_argument(
+        "--max-output-bytes",
+        type=int,
+        default=None,
+        metavar="BYTES",
+        help=f"Max buffered stdout/stderr bytes per stream (default: {DEFAULT_MAX_OUTPUT_BYTES}).",
+    )
+    parser.add_argument(
+        "--allow-repl",
+        action="store_true",
+        help="Allow debug_evaluate(context='repl') for full statement execution.",
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+
+    if args_list and args_list[0] == "mcp-config":
+        cfg_parser = argparse.ArgumentParser(
+            prog="glasspane mcp-config",
+            description="Print copy-paste MCP client configuration for glasspane.",
+        )
+        cfg_parser.add_argument(
+            "--client",
+            choices=("claude-code", "codex", "cursor", "warp"),
+            required=True,
+        )
+        cfg_parser.add_argument(
+            "--allowed-root",
+            action="append",
+            dest="allowed_roots",
+            metavar="DIR",
+        )
+        cfg_parser.add_argument("--timeout", type=float, default=None)
+        cfg_parser.add_argument("--allow-repl", action="store_true")
+        parsed = cfg_parser.parse_args(args_list[1:])
+        print(
+            build_mcp_config(
+                parsed.client,
+                allowed_roots=parsed.allowed_roots,
+                timeout=parsed.timeout,
+                allow_repl=parsed.allow_repl,
+            )
+        )
+        return
+
+    if args_list and args_list[0] == "doctor":
+        print(_format_doctor_report())
+        return
+
+    parser = argparse.ArgumentParser(
+        prog="glasspane",
+        description=("DAP-MCP bridge over stdio. Subcommands: `mcp-config`, `doctor`."),
+    )
+    _add_server_policy_args(parser)
+    parsed = parser.parse_args(args_list)
+
+    env_policy = LaunchPolicy.from_env()
+    allowed_roots = (
+        tuple(Path(r) for r in parsed.allowed_roots)
+        if parsed.allowed_roots
+        else env_policy.allowed_roots
+    )
+    policy = LaunchPolicy(
+        allowed_roots=allowed_roots,
+        request_timeout=(env_policy.request_timeout if parsed.timeout is None else parsed.timeout),
+        max_output_bytes=(
+            env_policy.max_output_bytes
+            if parsed.max_output_bytes is None
+            else parsed.max_output_bytes
+        ),
+        allow_repl_evaluate=env_policy.allow_repl_evaluate or parsed.allow_repl,
+    )
+    configure_policy(policy)
     logging.basicConfig(level=logging.INFO)
     mcp.run(transport="stdio")
 
