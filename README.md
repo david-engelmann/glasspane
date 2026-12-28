@@ -47,40 +47,44 @@ python examples/buggy_aggregation.py
 output → edit again → add another `print()` → rerun → remember to revert all
 the temporary prints.
 
-**After (`glasspane`):** zero edits, one breakpoint, root cause immediately:
+**After (`glasspane` v0.3.0):** zero edits, **2 tool calls**, root cause immediately:
 
 ```text
-1. debug_launch(program=".../examples/buggy_aggregation.py", stop_on_entry=True)
-   → {"status": "running", "adapter": "debugpy", ...}
+1. debug_launch(
+     program=".../examples/buggy_aggregation.py",
+     breakpoints=[{"file": ".../examples/buggy_aggregation.py", "line": 26}],
+     wait_for_stop=True,
+     include_snapshot=True,
+   )
+   → status: "paused", adapter: "debugpy" (auto-detected)
+   → snapshot:
+       location: aggregate_qualified_orders, line 26
+       source_snippet:
+           24 | def aggregate_qualified_orders(orders, threshold=100):
+           25 |     filtered = [o for o in orders if o["value"] > threshold]
+         → 26 |     total = sum(o["value"] for o in filtered)
+           27 |     return total
+       locals:
+         filtered = "[]"
+         orders   = "[{'id': 'A', 'value': 100}, {'id': 'B', 'value': 100}, {'id': 'C', 'value': 50}]"
+         threshold = "100"
 
-2. debug_wait_for_stop(timeout_seconds=10.0)
-   → {"status": "paused", "stopped": {"thread_id": 1, "reason": "entry", ...}}
-
-3. debug_set_breakpoint(file=".../examples/buggy_aggregation.py", line=26)
-   → {"breakpoints": [{"line": 26, "verified": true, ...}]}
-
-4. debug_continue() → debug_wait_for_stop(timeout_seconds=10.0)
-   → {"status": "paused", "stopped": {"thread_id": 1, "reason": "breakpoint", ...}}
-
-5. debug_stack_trace()
-   → frame 2: aggregate_qualified_orders, line 26
-
-6. debug_evaluate(expression="filtered")
-   → {"result": "[]", "type": "list", ...}
-
-7. debug_evaluate(expression="orders")
-   → {"result": "[{'id': 'A', 'value': 100}, {'id': 'B', 'value': 100}, {'id': 'C', 'value': 50}]", "type": "list", ...}
-
-8. debug_terminate()
+2. debug_terminate()
    → {"status": "terminated", "exit_code": 247}
 ```
 
 `orders` has two items worth `100`, yet `filtered` is `[]` — pointing straight
-to `o["value"] > threshold` instead of `>=` on line 25. For pure,
-side-effect-free inspection, use `debug_scopes` + `debug_variables` instead of
-`debug_evaluate`.
+to `o["value"] > threshold` instead of `>=` on line 25, with **zero `evaluate`
+calls** (pure `scopes` + `variables` snapshot) and **zero startup race**
+(breakpoints are registered between DAP `initialized` and `configurationDone`).
 
-See [`examples/README.md`](https://github.com/david-engelmann/glasspane/blob/main/examples/README.md) for all 16 fixtures across Python (14 `buggy_*.py`), C (`buggy_total.c`), and Go (`buggy_total.go`).
+Need to debug a test suite or project venv? Pass `module="pytest"` with
+`args=["-q", "tests/test_foo.py"]` — `glasspane` auto-detects `.venv`/`venv`
+under `cwd` (even without `debugpy` installed in that venv). For Go tests,
+point `program` at a `*_test.go` file (`delve` runs `mode="test"` and cleans
+up its temp binary on exit).
+
+See [`examples/README.md`](https://github.com/david-engelmann/glasspane/blob/main/examples/README.md) for all 17 fixtures across Python (14 `buggy_*.py`), C (`buggy_total.c`), Go (`buggy_total.go`), and Rust (`buggy_total.rs`).
 
 ---
 
@@ -92,8 +96,9 @@ Only adapters with passing end-to-end integration tests are marked **Verified**.
 |---|---|---|---|---|
 | **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified (macOS + Linux CI)** | `tests/test_debugpy_integration.py` (Python 3.10–3.13 Ubuntu CI; macOS 3.14) |
 | **C** | `lldb-dap` | stdio | **Verified (macOS + Linux CI)** | `tests/test_lldb_integration.py` (Ubuntu `clang`/`lldb` CI; macOS Xcode 16.4) |
-| **Go** | `delve` (`dlv dap --client-addr`) | 1-shot loopback | **Verified (macOS + Linux CI)** | `tests/test_dlv_integration.py` (Ubuntu CI; macOS Go 1.27.3, `dlv` 1.28.0) |
-| C++ / Rust | `lldb-dap` | stdio | Untested | Same `lldb-dap` adapter; no integration test run yet |
+| **Rust** | `lldb-dap` | stdio | **Verified (Linux CI)** | `tests/test_rust_lldb_integration.py` (Ubuntu `rustc`/`lldb-dap` CI) |
+| **Go** | `delve` (`dlv dap --client-addr`) | 1-shot loopback | **Verified (macOS + Linux CI)** | `tests/test_dlv_integration.py` (binary + `.go` + `mode="test"`) |
+| C++ | `lldb-dap` | stdio | Untested | Same `lldb-dap` adapter; no integration test run yet |
 | Node.js / TypeScript | `vscode-js-debug` | — | Planned | Not implemented |
 
 Check what is installed on your machine:
@@ -194,21 +199,25 @@ args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
 
 | Tool | DAP request | Purpose | Safety |
 |---|---|---|---|
-| `debug_launch(program, args?, cwd?, env?, adapter?, stop_on_entry?)` | `launch` | Launch a program under `debugpy`, `lldb-dap`, or `delve` | Destructive; scoped by `--allowed-root` |
-| `debug_set_breakpoint(file, line, condition?)` | `setBreakpoints` | Place or update a line breakpoint (optional condition) | Destructive when `condition` is set |
-| `debug_remove_breakpoint(file, line)` | `setBreakpoints` | Remove a breakpoint at `(file, line)` | Stateful |
+| `debug_launch(program?, args?, cwd?, env?, adapter="auto", stop_on_entry?, module?, python_executable?, breakpoints?, exception_filters?, wait_for_stop?, timeout_seconds?, include_snapshot?)` | `launch` (+ pre-config BPs) | Launch a program or Python `module` with adapter/venv auto-detection and optional zero-race compound stop + snapshot | Destructive; scoped by `--allowed-root` |
+| `debug_set_breakpoint(file, line, condition?, hit_condition?)` | `setBreakpoints` | Place or update a line breakpoint (optional condition / hit count) | Destructive when `condition` or `hit_condition` is set |
+| `debug_set_exception_breakpoints(filters)` | `setExceptionBreakpoints` | Break on exceptions (e.g. `["uncaught"]`, `["raised"]`) | Stateful |
+| `debug_exception_info(thread_id?)` | `exceptionInfo` | Structured exception details when paused on an exception | Read-only |
+| `debug_remove_breakpoint(file, line)` | `setBreakpoints` | Remove a breakpoint at `(file, line)` (preserves sibling conditions/hit counts) | Stateful |
 | `debug_clear_breakpoints(file?)` | `setBreakpoints` | Clear breakpoints in one file or all files | Stateful |
 | `debug_list_breakpoints()` | (cached) | List all breakpoints grouped by file | Read-only |
-| `debug_wait_for_stop(timeout_seconds?)` | (event wait) | Block until paused or terminated (bounded timeout) | Stateful |
-| `debug_continue()` | `continue` | Resume execution | Stateful |
-| `debug_step_over()` / `debug_step_in()` / `debug_step_out()` | `next`/`stepIn`/`stepOut` | Single-step execution | Stateful |
+| `debug_wait_for_stop(timeout_seconds?, include_snapshot?)` | (event wait) | Block until paused or terminated; optionally attach snapshot | Stateful |
+| `debug_continue(wait?, timeout_seconds?, include_snapshot?)` | `continue` | Resume execution (1-call wait/snapshot opt-in) | Stateful |
+| `debug_step_over(wait?, timeout_seconds?, include_snapshot?)` / `debug_step_in(...)` / `debug_step_out(...)` | `next`/`stepIn`/`stepOut` | Single-step execution (1-call wait/snapshot opt-in) | Stateful |
+| `debug_inspect(frame_index?, context_lines?, max_locals?, include_subtle_frames?, include_output_tail?)` | `stackTrace`+`scopes`+`variables` | Side-effect-free stop snapshot: source snippet, filtered frames, locals, exception, output tails | Read-only; source guarded by `--allowed-root` |
+| `debug_get_output(stream="both", tail_lines=100)` | (buffer read) | Tail captured stdout/stderr + truncation flags (works after exit) | Read-only |
 | `debug_pause(thread_id?)` | `pause` | Interrupt running execution (auto-discovers thread ID) | Stateful |
 | `debug_evaluate(expression, frame_id?, context?)` | `evaluate` | Evaluate an expression in scope (`context="watch"` default) | Destructive; can have side effects |
 | `debug_stack_trace(thread_id?)` | `stackTrace` | Call stack of the paused thread | Read-only |
 | `debug_scopes(frame_id)` | `scopes` | Locals/globals/closure scopes for a frame | Read-only |
 | `debug_variables(variables_reference)` | `variables` | Expand a scope or compound variable | Read-only |
 | `debug_threads()` | `threads` | List running threads | Read-only |
-| `debug_terminate()` | `disconnect` | Disconnect and terminate the full process group | Destructive |
+| `debug_terminate()` | `disconnect` | Disconnect, terminate process group, and clean up temp binaries | Destructive |
 
 ### Resources
 

@@ -1,7 +1,7 @@
 {
   "name": "glasspane",
-  "version": "0.2.4",
-  "description": "DAP-to-MCP bridge giving coding agents real breakpoints, stepping, stack frames, and variable inspection across Python (debugpy), C (lldb-dap), and Go (delve).",
+  "version": "0.3.0",
+  "description": "DAP-to-MCP bridge giving coding agents real breakpoints, stepping, stack frames, and variable inspection across Python (debugpy), C & Rust (lldb-dap), and Go (delve).",
   "author": {
     "name": "david-engelmann",
     "url": "https://github.com/david-engelmann"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "glasspane",
     "shortDescription": "Real debugger breakpoints, stepping, and locals inspection over MCP",
-    "longDescription": "Connects coding agents to real Debug Adapter Protocol servers (Python debugpy, C lldb-dap, Go delve) with workspace scoping (--allowed-root), watch-mode evaluation defaults, per-request timeouts, bounded output buffers, and POSIX process-group cleanup.",
+    "longDescription": "Connects coding agents to real Debug Adapter Protocol servers (Python debugpy, C & Rust lldb-dap, Go delve) with workspace scoping (--allowed-root), zero-race compound snapshots, watch-mode evaluation defaults, per-request timeouts, bounded output buffers, and POSIX process-group cleanup.",
     "developerName": "david-engelmann",
     "category": "Developer Tools",
     "capabilities": ["Read"],

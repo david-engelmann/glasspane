@@ -16,9 +16,9 @@ glasspane doctor
 ```
 
 Verified adapters:
-- **Python** via `debugpy` (installed with `glasspane`)
-- **C** via `lldb-dap` (Xcode Command Line Tools on macOS or `lldb` on Linux)
-- **Go** via `delve` (`go install github.com/go-delve/delve/cmd/dlv@latest`)
+- **Python** via `debugpy` (installed with `glasspane`; auto-detects project `.venv` and supports `module="pytest"`)
+- **C & Rust (Linux CI)** via `lldb-dap` (Xcode Command Line Tools on macOS or `lldb` on Linux)
+- **Go** via `delve` (`go install github.com/go-delve/delve/cmd/dlv@latest`; supports `exec`, `.go`, and `*_test.go` with temp-binary cleanup)
 
 ## Security
 

@@ -6,7 +6,7 @@
   <title>glasspane — DAP ↔ MCP bridge for AI coding agents</title>
   <meta name="description" content="A pane through which an AI agent can see into a running program. Real breakpoints, stepping, stack frames, and variable inspection over MCP." />
   <meta property="og:title" content="glasspane — Real debugger access for AI agents" />
-  <meta property="og:description" content="DAP↔MCP bridge for Python (debugpy), C (lldb-dap), and Go (delve). Stop debugging with print() loops." />
+  <meta property="og:description" content="DAP↔MCP bridge for Python (debugpy), C &amp; Rust (lldb-dap), and Go (delve). Stop debugging with print() loops." />
   <meta property="og:image" content="https://david-engelmann.github.io/glasspane/assets/social-card.png" />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -151,8 +151,9 @@
         <tbody>
           <tr><td><strong>Python</strong></td><td><code>debugpy</code> (<code>python -m debugpy.adapter</code>)</td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
           <tr><td><strong>C</strong></td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
+          <tr><td><strong>Rust</strong></td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-ok">Verified (Linux CI)</span></td></tr>
           <tr><td><strong>Go</strong></td><td><code>delve</code> (<code>dlv dap --client-addr</code>)</td><td>1-shot loopback</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
-          <tr><td>C++ / Rust</td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-plan">Untested</span></td></tr>
+          <tr><td>C++</td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-plan">Untested</span></td></tr>
           <tr><td>Node.js / TS</td><td><code>vscode-js-debug</code></td><td>&mdash;</td><td><span class="badge b-plan">Planned</span></td></tr>
         </tbody>
       </table>
@@ -176,15 +177,15 @@
       <div class="grid">
         <div class="card">
           <h3>Workspace Scoping</h3>
-          <p><code>--allowed-root</code> restricts launch targets, <code>cwd</code>, and breakpoint paths after symlink resolution. Regular-file and directory checks are always on.</p>
+          <p><code>--allowed-root</code> restricts launch targets, <code>cwd</code>, breakpoint paths, and <code>debug_inspect</code> source snippets after symlink resolution. Regular-file and directory checks are always on.</p>
         </div>
         <div class="card">
-          <h3>Safer Expression Evaluation</h3>
-          <p><code>debug_evaluate</code> defaults to <code>context="watch"</code> (rejecting Python assignments). Full <code>repl</code> statements require explicit <code>--allow-repl</code>. Every tool declares MCP <code>ToolAnnotations</code>.</p>
+          <h3>Zero-Race Compound Snapshots</h3>
+          <p>Pass <code>breakpoints</code>, <code>exception_filters</code>, <code>wait_for_stop</code>, and <code>include_snapshot</code> to <code>debug_launch</code> for 2-call debugging with pure <code>scopes</code>+<code>variables</code> reads (no <code>evaluate</code> side effects).</p>
         </div>
         <div class="card">
           <h3>Clean Teardown &amp; Timeouts</h3>
-          <p>Dedicated POSIX process groups reaped on errors, timeouts, and server shutdown. Per-request DAP timeouts, <code>16 MiB</code> frame caps, and drained bounded output buffers.</p>
+          <p>Dedicated POSIX process groups reaped on errors, timeouts, and shutdown — plus automatic temp-binary cleanup for Delve, <code>16 MiB</code> frame caps, and bounded output buffers.</p>
         </div>
       </div>
     </section>

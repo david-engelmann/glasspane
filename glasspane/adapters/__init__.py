@@ -100,7 +100,7 @@ def list_adapter_status() -> list[dict[str, Any]]:
             "implemented": True,
             "available": lldb_path is not None,
             "executable": lldb_path,
-            "status": "verified (C); untested (Rust)",
+            "status": "verified (C, Rust)",
         },
         {
             "adapter": "delve",

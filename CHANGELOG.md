@@ -4,6 +4,47 @@ All notable changes to `glasspane` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- **Zero-race compound launch**: `debug_launch` now accepts `breakpoints`,
+  `exception_filters`, `wait_for_stop`, `timeout_seconds`, and
+  `include_snapshot` — registering breakpoints and exception filters between DAP
+  `initialized` and `configurationDone` and returning a full inspection snapshot
+  in a single call.
+- **Side-effect-free `debug_inspect` snapshot tool**: returns stop metadata,
+  subtle-frame-filtered call stack, `±context_lines` source snippet (strictly
+  enforcing `--allowed-root`), bounded locals via pure `scopes`+`variables`
+  (zero `evaluate` calls), exception details when stopped on an exception, and
+  stdout/stderr tails.
+- **1-call stepping & waiting**: `wait_for_stop`, `continue`, `step_over`,
+  `step_in`, and `step_out` accept `wait` / `timeout_seconds` /
+  `include_snapshot` (defaulting to previous non-blocking behavior for full
+  backward compatibility).
+- **Hit-count & exception breakpoints**: `hit_condition` on
+  `debug_set_breakpoint` (preserved across sibling updates/removals), plus
+  `debug_set_exception_breakpoints(filters)` and `debug_exception_info`.
+- **Output tool**: read-only `debug_get_output(stream="both", tail_lines=100)`
+  works both during execution and after termination.
+- **Project `.venv` auto-detection & `module` launch**: `DebugpyAdapter` keeps
+  `debugpy.adapter` on glasspane's own interpreter while auto-detecting
+  `<cwd>/.venv`, `<cwd>/venv`, or `$VIRTUAL_ENV` (preserving venv symlinks so
+  `pyvenv.cfg` works) and supporting dotted `module` targets such as
+  `module="pytest"`.
+- **`adapter="auto"` inference**: automatically selects `debugpy` (`.py`,
+  `.pyw`, Python shebang, `module`), `delve` (`.go`, `*_test.go`), or `lldb-dap`
+  (ELF, Mach-O, PE binaries).
+- **Go `mode="test"` & temp-binary cleanup**: `DelveAdapter` runs package test
+  mode for `*_test.go` files and registers compiled temp binaries in
+  `AdapterSession.cleanup_paths` so `DebugSession.close()` removes them.
+- **Rust (`lldb-dap`) verified on Linux CI**: added `examples/buggy_total.rs`
+  and `tests/test_rust_lldb_integration.py`, passing end-to-end in Ubuntu CI.
+
+### Fixed
+- Handshake now fails immediately when a DAP adapter returns a `launch` error
+  response before emitting `initialized` (instead of waiting for timeout), while
+  preserving early-resolving `launch` compatibility for Delve.
+
 ## [0.2.4] - 2026-12-22
 
 ### Fixed

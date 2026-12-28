@@ -1,7 +1,7 @@
 # Example Fixtures
 
 Self-contained buggy programs for testing and demonstrating `glasspane` across
-Python, C, and Go.
+Python, C, Go, and Rust.
 
 ## Python (`adapter="debugpy"`)
 
@@ -33,3 +33,9 @@ Python, C, and Go.
 | Fixture | Bug pattern |
 |---|---|
 | [`buggy_total.go`](buggy_total.go) | Loop stops at `len(orders)-1`, skipping the final order (compile with `go build -gcflags="all=-N -l"`) |
+
+## Rust (`adapter="lldb-dap"`)
+
+| Fixture | Bug pattern |
+|---|---|
+| [`buggy_total.rs`](buggy_total.rs) | Loop stops at `orders.len() - 1`, skipping the final order (compile with `rustc -g -C opt-level=0`) |
