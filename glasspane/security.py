@@ -8,6 +8,7 @@ import stat
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 DEFAULT_REQUEST_TIMEOUT = 30.0
 MIN_TIMEOUT = 0.1
@@ -18,6 +19,11 @@ MAX_ENV_VALUE_BYTES = 32 * 1024
 MAX_ARGS = 1024
 MAX_ARG_BYTES = 32 * 1024
 MAX_EXPRESSION_CHARS = 16_384
+MAX_MODULE_CHARS = 256
+MAX_CONDITION_CHARS = 4096
+MAX_EXCEPTION_FILTERS = 32
+MAX_INITIAL_BREAKPOINTS = 256
+MAX_SOURCE_SNIPPET_FILE_BYTES = 2 * 1024 * 1024
 ALLOWED_EVALUATE_CONTEXTS = ("watch", "hover", "repl")
 
 
@@ -133,12 +139,168 @@ def _check_no_nul(value: str, field_name: str) -> None:
         raise SecurityError(f"{field_name} must not contain null bytes")
 
 
-def _check_within_allowed_roots(path: Path, policy: LaunchPolicy, field_name: str) -> None:
+def is_path_within_allowed_roots(path: Path, policy: LaunchPolicy) -> bool:
+    """Return True when `path` is allowed by `policy.allowed_roots`."""
     if policy.allowed_roots is None:
-        return
-    if not any(path.is_relative_to(root) for root in policy.allowed_roots):
+        return True
+    return any(path.is_relative_to(root) for root in policy.allowed_roots)
+
+
+def _check_within_allowed_roots(path: Path, policy: LaunchPolicy, field_name: str) -> None:
+    if not is_path_within_allowed_roots(path, policy):
+        assert policy.allowed_roots is not None
         roots = ", ".join(str(r) for r in policy.allowed_roots)
         raise SecurityError(f"{field_name} ({path}) is outside allowed roots: {roots}")
+
+
+def validate_cwd(
+    cwd: str | None,
+    policy: LaunchPolicy,
+    default: Path | None = None,
+) -> Path:
+    if cwd is None:
+        base = default if default is not None else Path.cwd()
+        try:
+            resolved_cwd = base.expanduser().resolve(strict=True)
+        except (FileNotFoundError, OSError) as exc:
+            raise SecurityError(f"cwd does not exist or cannot be resolved: {base!r}") from exc
+    else:
+        if not isinstance(cwd, str) or not cwd.strip():
+            raise SecurityError("cwd must be a non-empty directory path when provided")
+        _check_no_nul(cwd, "cwd")
+        try:
+            resolved_cwd = Path(cwd).expanduser().resolve(strict=True)
+        except (FileNotFoundError, OSError) as exc:
+            raise SecurityError(f"cwd does not exist or cannot be resolved: {cwd!r}") from exc
+
+    try:
+        cwd_mode = os.stat(resolved_cwd).st_mode
+    except OSError as exc:
+        raise SecurityError(f"cannot stat cwd {resolved_cwd}: {exc}") from exc
+    if not stat.S_ISDIR(cwd_mode):
+        raise SecurityError(f"cwd must be a directory: {resolved_cwd}")
+
+    _check_within_allowed_roots(resolved_cwd, policy, "cwd")
+    return resolved_cwd
+
+
+def validate_module(module: str) -> str:
+    if not isinstance(module, str) or not module.strip():
+        raise SecurityError("module must be a non-empty dotted Python module name")
+    _check_no_nul(module, "module")
+    cleaned = module.strip()
+    if len(cleaned) > MAX_MODULE_CHARS:
+        raise SecurityError(f"module exceeds {MAX_MODULE_CHARS} characters")
+    segments = cleaned.split(".")
+    if not all(seg.isidentifier() for seg in segments):
+        raise SecurityError(f"module must be a valid dotted Python identifier (got {module!r})")
+    return cleaned
+
+
+def validate_launch_target(
+    program: str | None,
+    module: str | None,
+    cwd: str | None,
+    policy: LaunchPolicy,
+) -> tuple[Path | None, str | None, Path]:
+    has_program = program is not None
+    has_module = module is not None
+    if has_program == has_module:
+        raise SecurityError("Provide exactly one of `program` or `module`")
+    if has_program:
+        assert program is not None
+        resolved_program, resolved_cwd = validate_program_and_cwd(program, cwd, policy)
+        return resolved_program, None, resolved_cwd
+    assert module is not None
+    clean_module = validate_module(module)
+    resolved_cwd = validate_cwd(cwd, policy, default=Path.cwd())
+    return None, clean_module, resolved_cwd
+
+
+def validate_python_executable(python_executable: str) -> str:
+    """Validate a Python interpreter path WITHOUT resolving venv symlinks.
+
+    Python virtual environments locate `pyvenv.cfg` relative to `argv[0]` before
+    symlink resolution; calling `Path.resolve()` strips the venv and falls back
+    to the base interpreter without the project's `site-packages`.
+    """
+    if not isinstance(python_executable, str) or not python_executable.strip():
+        raise SecurityError("python_executable must be a non-empty path")
+    _check_no_nul(python_executable, "python_executable")
+    abs_path = os.path.abspath(os.path.expanduser(python_executable))
+    try:
+        st = os.stat(abs_path)
+    except OSError as exc:
+        raise SecurityError(
+            f"python_executable does not exist or cannot be accessed: {python_executable!r}"
+        ) from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise SecurityError(f"python_executable must be a regular file: {abs_path}")
+    if not os.access(abs_path, os.X_OK):
+        raise SecurityError(f"python_executable is not executable: {abs_path}")
+    return abs_path
+
+
+def validate_condition(condition: str | None, field_name: str = "condition") -> str | None:
+    if condition is None:
+        return None
+    if not isinstance(condition, str):
+        raise SecurityError(f"{field_name} must be a string")
+    _check_no_nul(condition, field_name)
+    if len(condition) > MAX_CONDITION_CHARS:
+        raise SecurityError(f"{field_name} exceeds {MAX_CONDITION_CHARS} characters")
+    return condition.strip() or None
+
+
+def validate_breakpoint_specs(
+    breakpoints: list[dict[str, Any]] | None,
+    policy: LaunchPolicy,
+) -> list[dict[str, Any]]:
+    if breakpoints is None:
+        return []
+    if not isinstance(breakpoints, list):
+        raise SecurityError("breakpoints must be a list of breakpoint dicts")
+    if len(breakpoints) > MAX_INITIAL_BREAKPOINTS:
+        raise SecurityError(f"breakpoints exceeds maximum count of {MAX_INITIAL_BREAKPOINTS}")
+    normalized: list[dict[str, Any]] = []
+    for idx, raw in enumerate(breakpoints):
+        if not isinstance(raw, dict):
+            raise SecurityError(f"breakpoints[{idx}] must be a dict")
+        if "file" not in raw or "line" not in raw:
+            raise SecurityError(f"breakpoints[{idx}] must include 'file' and 'line'")
+        resolved_file = validate_source_file(raw["file"], policy)
+        clean_line = validate_line(raw["line"])
+        clean_condition = validate_condition(raw.get("condition"), "condition")
+        clean_hit = validate_condition(raw.get("hit_condition"), "hit_condition")
+        normalized.append(
+            {
+                "file": str(resolved_file),
+                "line": clean_line,
+                "condition": clean_condition,
+                "hit_condition": clean_hit,
+            }
+        )
+    return normalized
+
+
+def validate_exception_filters(filters: list[str]) -> list[str]:
+    if not isinstance(filters, list):
+        raise SecurityError("filters must be a list of strings")
+    if len(filters) > MAX_EXCEPTION_FILTERS:
+        raise SecurityError(f"filters exceeds maximum count of {MAX_EXCEPTION_FILTERS}")
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for idx, item in enumerate(filters):
+        if not isinstance(item, str) or not item.strip():
+            raise SecurityError(f"filters[{idx}] must be a non-empty string")
+        _check_no_nul(item, f"filters[{idx}]")
+        val = item.strip()
+        if len(val) > 128:
+            raise SecurityError(f"filters[{idx}] exceeds 128 characters")
+        if val not in seen:
+            seen.add(val)
+            cleaned.append(val)
+    return cleaned
 
 
 def validate_timeout(value: float, field_name: str = "timeout_seconds") -> float:

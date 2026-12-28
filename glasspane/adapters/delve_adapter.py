@@ -62,14 +62,21 @@ class DelveAdapter(Adapter):
 
     async def launch(
         self,
-        program: str,
+        program: str | None,
         args: list[str] | None = None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         *,
+        module: str | None = None,
+        python_executable: str | None = None,
         stop_on_entry: bool = False,
         max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     ) -> AdapterSession:
+        if module is not None or program is None:
+            raise AdapterError(
+                "delve requires a Go source file, _test.go file, or compiled binary "
+                "(does not support Python module launch)"
+            )
         binary = find_dlv(self.executable)
         if binary is None:
             raise AdapterError(
@@ -151,24 +158,40 @@ class DelveAdapter(Adapter):
             # for already-accepted client sockets (i.e. dlv's live DAP connection) to close.
             listener.close()
 
-        is_source = program.endswith(".go")
+        is_test = program.endswith("_test.go")
+        is_source = program.endswith(".go") and not is_test
+        cleanup_paths: list[Path] = []
+        if is_test:
+            mode = "test"
+            # Pass the package directory so non-test sibling .go files compile cleanly.
+            dlv_program = str(Path(program).resolve().parent)
+            output_path = Path(tempfile.gettempdir()) / f"glasspane-dlv-test-{os.getpid()}-{port}"
+            cleanup_paths.append(output_path)
+        elif is_source:
+            mode = "debug"
+            dlv_program = program
+            # Keep dlv from leaving `__debug_bin*` artifacts in the user's workspace.
+            output_path = Path(tempfile.gettempdir()) / f"glasspane-dlv-{os.getpid()}-{port}"
+            cleanup_paths.append(output_path)
+        else:
+            mode = "exec"
+            dlv_program = program
+            output_path = None
+
         merged_env = {**os.environ, **(env or {})}
         launch_arguments: dict = {
             "name": "Go: dlv dap launch",
             "type": "go",
             "request": "launch",
-            "mode": "debug" if is_source else "exec",
-            "program": program,
+            "mode": mode,
+            "program": dlv_program,
             "args": list(args or []),
             "cwd": cwd or str(Path(program).resolve().parent),
             "env": merged_env,
             "stopOnEntry": stop_on_entry,
         }
-        if is_source:
-            # Keep dlv from leaving `__debug_bin*` artifacts in the user's workspace.
-            launch_arguments["output"] = str(
-                Path(tempfile.gettempdir()) / f"glasspane-dlv-{os.getpid()}-{port}"
-            )
+        if output_path is not None:
+            launch_arguments["output"] = str(output_path)
         return AdapterSession(
             process=process,
             reader=reader,
@@ -178,4 +201,5 @@ class DelveAdapter(Adapter):
             stdout_buffer=stdout_buffer,
             stderr_buffer=stderr_buffer,
             drain_tasks=drain_tasks,
+            cleanup_paths=cleanup_paths,
         )

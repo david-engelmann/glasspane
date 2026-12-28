@@ -9,6 +9,7 @@ import signal
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from ..security import BoundedOutputBuffer
 
@@ -100,6 +101,7 @@ class AdapterSession:
     stderr_buffer: BoundedOutputBuffer | None = None
     drain_tasks: list[asyncio.Task[None]] = field(default_factory=list)
     on_output: Callable[[str, str], None] | None = None
+    cleanup_paths: list[Path] = field(default_factory=list)
 
 
 class Adapter(ABC):
@@ -111,14 +113,16 @@ class Adapter(ABC):
     @abstractmethod
     async def launch(
         self,
-        program: str,
+        program: str | None,
         args: list[str] | None = None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         *,
+        module: str | None = None,
+        python_executable: str | None = None,
         stop_on_entry: bool = False,
         max_output_bytes: int = 1_048_576,
     ) -> AdapterSession:
-        """Spawn a DAP server set up to launch `program` and return the
-        connected DAP transport plus the `launch`/`attach` request arguments.
+        """Spawn a DAP server set up to launch `program` (or `module`) and return
+        the connected DAP transport plus the `launch`/`attach` request arguments.
         """

@@ -75,14 +75,21 @@ class LldbDapAdapter(Adapter):
 
     async def launch(
         self,
-        program: str,
+        program: str | None,
         args: list[str] | None = None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         *,
+        module: str | None = None,
+        python_executable: str | None = None,
         stop_on_entry: bool = False,
         max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
     ) -> AdapterSession:
+        if module is not None or program is None:
+            raise AdapterError(
+                "lldb-dap requires a compiled native executable path "
+                "(does not support Python module launch)"
+            )
         binary = find_lldb_dap(self.executable)
         if binary is None:
             raise AdapterError(
