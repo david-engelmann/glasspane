@@ -25,6 +25,7 @@ MAX_EXCEPTION_FILTERS = 32
 MAX_INITIAL_BREAKPOINTS = 256
 MAX_SOURCE_SNIPPET_FILE_BYTES = 2 * 1024 * 1024
 ALLOWED_EVALUATE_CONTEXTS = ("watch", "hover", "repl")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class SecurityError(ValueError):
@@ -85,6 +86,7 @@ class LaunchPolicy:
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
     allow_repl_evaluate: bool = False
+    allow_remote_attach: bool = False
 
     def __post_init__(self) -> None:
         if self.allowed_roots is not None:
@@ -126,11 +128,13 @@ class LaunchPolicy:
                 ) from exc
 
         allow_repl = _parse_bool_env(os.environ.get("GLASSPANE_ALLOW_REPL"))
+        allow_remote_attach = _parse_bool_env(os.environ.get("GLASSPANE_ALLOW_REMOTE_ATTACH"))
         return cls(
             allowed_roots=allowed_roots,
             request_timeout=timeout,
             max_output_bytes=max_output,
             allow_repl_evaluate=allow_repl,
+            allow_remote_attach=allow_remote_attach,
         )
 
 
@@ -272,15 +276,51 @@ def validate_breakpoint_specs(
         clean_line = validate_line(raw["line"])
         clean_condition = validate_condition(raw.get("condition"), "condition")
         clean_hit = validate_condition(raw.get("hit_condition"), "hit_condition")
+        clean_log = validate_condition(raw.get("log_message"), "log_message")
         normalized.append(
             {
                 "file": str(resolved_file),
                 "line": clean_line,
                 "condition": clean_condition,
                 "hit_condition": clean_hit,
+                "log_message": clean_log,
             }
         )
     return normalized
+
+
+def validate_attach_target(
+    host: str | None,
+    port: int | None,
+    pid: int | None,
+    policy: LaunchPolicy,
+) -> tuple[str | None, int | None, int | None]:
+    has_port = port is not None
+    has_pid = pid is not None
+    if has_port == has_pid:
+        raise SecurityError("Provide exactly one of `port` or `pid` for debug_attach")
+    if has_port:
+        assert port is not None
+        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+            raise SecurityError("port must be an integer between 1 and 65535")
+        raw_host = "127.0.0.1" if host is None else host
+        if not isinstance(raw_host, str) or not raw_host.strip():
+            raise SecurityError("host must be a non-empty string")
+        _check_no_nul(raw_host, "host")
+        clean_host = raw_host.strip()
+        if any(ch.isspace() for ch in clean_host) or len(clean_host) > 253:
+            raise SecurityError(f"invalid attach host: {host!r}")
+        if not policy.allow_remote_attach and clean_host.lower() not in _LOOPBACK_HOSTS:
+            raise SecurityError(
+                f"Refusing to attach to non-loopback host {clean_host!r}. "
+                "Restart glasspane with --allow-remote-attach (or "
+                "GLASSPANE_ALLOW_REMOTE_ATTACH=1) to opt in."
+            )
+        return clean_host, port, None
+    assert pid is not None
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
+        raise SecurityError("pid must be an integer >= 1")
+    return None, None, pid
 
 
 def validate_exception_filters(filters: list[str]) -> list[str]:

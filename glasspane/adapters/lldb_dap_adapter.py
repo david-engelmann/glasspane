@@ -140,3 +140,55 @@ class LldbDapAdapter(Adapter):
             stderr_buffer=stderr_buffer,
             drain_tasks=drain_tasks,
         )
+
+    async def attach(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        pid: int | None = None,
+        cwd: str | None = None,
+        max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+    ) -> AdapterSession:
+        if pid is None:
+            raise AdapterError("lldb-dap attach requires `pid`")
+        binary = find_lldb_dap(self.executable)
+        if binary is None:
+            raise AdapterError(
+                "lldb-dap executable not found. Install Xcode Command Line Tools "
+                "(macOS) or LLVM's lldb package (Linux), or pass an explicit path."
+            )
+        process = await asyncio.create_subprocess_exec(
+            binary,
+            cwd=cwd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
+        )
+        stderr_buffer = BoundedOutputBuffer(max_bytes=max_output_bytes)
+        drain_tasks = [
+            asyncio.create_task(
+                drain_stream(process.stderr, stderr_buffer),
+                name="lldb-dap-attach-stderr",
+            ),
+        ]
+        if process.stdin is None or process.stdout is None:
+            await terminate_process_group(process)
+            await cancel_tasks(drain_tasks)
+            raise AdapterError("lldb-dap subprocess failed to provide stdio pipes")
+
+        return AdapterSession(
+            process=process,
+            reader=process.stdout,
+            writer=process.stdin,
+            launch_arguments={
+                "name": "Native: lldb-dap attach",
+                "type": "lldb",
+                "request": "attach",
+                "pid": pid,
+            },
+            adapter_id=self.adapter_id,
+            stderr_buffer=stderr_buffer,
+            drain_tasks=drain_tasks,
+        )

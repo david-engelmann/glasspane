@@ -6,9 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-# Include clang + lldb so lldb-dap works out of the box alongside debugpy.
+# Include clang + lldb + nodejs so lldb-dap and the zero-dependency Node/TS bridge work out of the box alongside debugpy.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends clang lldb && \
+    apt-get install -y --no-install-recommends clang lldb nodejs && \
     rm -rf /var/lib/apt/lists/* && \
     if ! command -v lldb-dap >/dev/null 2>&1; then \
       candidate="$(find /usr/bin -maxdepth 1 -name 'lldb-dap-*' | sort -V | tail -n 1)"; \

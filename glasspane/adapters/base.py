@@ -92,7 +92,7 @@ async def cancel_tasks(tasks: list[asyncio.Task[None]]) -> None:
 
 @dataclass
 class AdapterSession:
-    process: asyncio.subprocess.Process
+    process: asyncio.subprocess.Process | None
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
     launch_arguments: dict
@@ -126,3 +126,15 @@ class Adapter(ABC):
         """Spawn a DAP server set up to launch `program` (or `module`) and return
         the connected DAP transport plus the `launch`/`attach` request arguments.
         """
+
+    async def attach(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        pid: int | None = None,
+        cwd: str | None = None,
+        max_output_bytes: int = 1_048_576,
+    ) -> AdapterSession:
+        """Attach to an already-running DAP server or local process."""
+        raise AdapterError(f"{self.adapter_id} does not support attach")

@@ -149,3 +149,42 @@ class DebugpyAdapter(Adapter):
             stderr_buffer=stderr_buffer,
             drain_tasks=drain_tasks,
         )
+
+    async def attach(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        pid: int | None = None,
+        cwd: str | None = None,
+        max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+    ) -> AdapterSession:
+        if port is None:
+            raise AdapterError(
+                "debugpy attach requires `port` (start the target with "
+                "`python -m debugpy --listen 127.0.0.1:<port> --wait-for-client <script>`)"
+            )
+        target_host = host or "127.0.0.1"
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(target_host, port),
+                timeout=10.0,
+            )
+        except Exception as exc:
+            raise AdapterError(
+                f"Failed to connect to debugpy at {target_host}:{port}: {exc}"
+            ) from exc
+
+        launch_arguments: dict = {
+            "name": "Python: debugpy attach",
+            "type": "debugpy",
+            "request": "attach",
+            "justMyCode": False,
+        }
+        return AdapterSession(
+            process=None,
+            reader=reader,
+            writer=writer,
+            launch_arguments=launch_arguments,
+            adapter_id=self.adapter_id,
+        )
