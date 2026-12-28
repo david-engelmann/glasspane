@@ -20,6 +20,7 @@ from glasspane.security import (
     LaunchPolicy,
     SecurityError,
     validate_args,
+    validate_attach_target,
     validate_breakpoint_specs,
     validate_condition,
     validate_env,
@@ -151,9 +152,9 @@ def test_build_mcp_config_emits_valid_client_snippets(tmp_path: Path):
 def test_doctor_report_is_honest_about_planned_adapters():
     report = _format_doctor_report()
     assert "debugpy:" in report
+    assert "node:" in report
     assert "lldb-dap:" in report
     assert "delve:" in report
-    assert "planned (not implemented)" in report
 
 
 def test_validate_module_and_launch_target(tmp_path: Path):
@@ -217,7 +218,15 @@ def test_validate_condition_breakpoints_and_exception_filters(tmp_path: Path):
     ok = tmp_path / "a.py"
     ok.write_text("x = 1\n", encoding="utf-8")
     specs = validate_breakpoint_specs(
-        [{"file": str(ok), "line": 1, "condition": "x == 1", "hit_condition": "2"}],
+        [
+            {
+                "file": str(ok),
+                "line": 1,
+                "condition": "x == 1",
+                "hit_condition": "2",
+                "log_message": "x={x}",
+            }
+        ],
         policy,
     )
     assert specs == [
@@ -226,6 +235,7 @@ def test_validate_condition_breakpoints_and_exception_filters(tmp_path: Path):
             "line": 1,
             "condition": "x == 1",
             "hit_condition": "2",
+            "log_message": "x={x}",
         }
     ]
     with pytest.raises(SecurityError, match="include 'file' and 'line'"):
@@ -242,11 +252,19 @@ def test_validate_condition_breakpoints_and_exception_filters(tmp_path: Path):
 def test_infer_adapter(tmp_path: Path):
     assert infer_adapter(None, "pytest") == "debugpy"
     assert infer_adapter(str(tmp_path / "script.py")) == "debugpy"
+    assert infer_adapter(str(tmp_path / "app.js")) == "node"
+    assert infer_adapter(str(tmp_path / "app.mjs")) == "node"
+    assert infer_adapter(str(tmp_path / "app.ts")) == "node"
+    assert infer_adapter(str(tmp_path / "app.mts")) == "node"
     assert infer_adapter(str(tmp_path / "main.go")) == "delve"
 
     shebang_py = tmp_path / "tool"
     shebang_py.write_bytes(b"#!/usr/bin/env python3\nprint(1)\n")
     assert infer_adapter(str(shebang_py)) == "debugpy"
+
+    shebang_node = tmp_path / "cli"
+    shebang_node.write_bytes(b"#!/usr/bin/env node\nconsole.log(1)\n")
+    assert infer_adapter(str(shebang_node)) == "node"
 
     elf_bin = tmp_path / "app_elf"
     elf_bin.write_bytes(b"\x7fELF" + b"\x00" * 32)
@@ -262,3 +280,37 @@ def test_infer_adapter(tmp_path: Path):
         infer_adapter(str(unknown))
     with pytest.raises(AdapterError, match="Cannot infer"):
         infer_adapter(None, None)
+
+
+def test_validate_attach_target():
+    local_policy = LaunchPolicy(allow_remote_attach=False)
+    assert validate_attach_target("127.0.0.1", 5678, None, local_policy) == (
+        "127.0.0.1",
+        5678,
+        None,
+    )
+    assert validate_attach_target("localhost", 5678, None, local_policy) == (
+        "localhost",
+        5678,
+        None,
+    )
+    assert validate_attach_target(None, None, 1234, local_policy) == (None, None, 1234)
+
+    with pytest.raises(SecurityError, match="--allow-remote-attach"):
+        validate_attach_target("10.0.0.5", 5678, None, local_policy)
+
+    remote_policy = LaunchPolicy(allow_remote_attach=True)
+    assert validate_attach_target("10.0.0.5", 5678, None, remote_policy) == (
+        "10.0.0.5",
+        5678,
+        None,
+    )
+
+    with pytest.raises(SecurityError, match="exactly one"):
+        validate_attach_target("127.0.0.1", 5678, 1234, local_policy)
+    with pytest.raises(SecurityError, match="exactly one"):
+        validate_attach_target("127.0.0.1", None, None, local_policy)
+    with pytest.raises(SecurityError, match="port"):
+        validate_attach_target("127.0.0.1", 70000, None, local_policy)
+    with pytest.raises(SecurityError, match="pid"):
+        validate_attach_target(None, None, 0, local_policy)

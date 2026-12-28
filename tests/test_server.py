@@ -14,6 +14,7 @@ async def test_mcp_tools_have_annotations_and_side_effect_warnings():
 
     expected_tools = {
         "debug_launch",
+        "debug_attach",
         "debug_set_breakpoint",
         "debug_set_exception_breakpoints",
         "debug_exception_info",
@@ -36,7 +37,13 @@ async def test_mcp_tools_have_annotations_and_side_effect_warnings():
         "debug_terminate",
     }
     assert expected_tools.issubset(by_name.keys())
-    assert len(expected_tools) == 21
+    assert len(expected_tools) == 22
+
+    prompts = await server.mcp.list_prompts()
+    prompt_names = {p.name for p in prompts}
+    assert {"debug_failing_test", "diagnose_exception", "trace_without_editing"}.issubset(
+        prompt_names
+    )
 
     for name in expected_tools:
         assert by_name[name].annotations is not None, f"missing annotations on {name}"

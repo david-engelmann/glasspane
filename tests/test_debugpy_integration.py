@@ -278,3 +278,108 @@ async def test_auto_detects_project_venv_without_debugpy(tmp_path: pathlib.Path)
     assert ended["status"] == SESSION_STATE_TERMINATED
     assert ".venv" in session.stdout_text
     await session.close()
+
+
+@pytest.mark.asyncio
+async def test_logpoint_and_changed_locals_diff(tmp_path: pathlib.Path):
+    from glasspane.session import SESSION_STATE_PAUSED, SESSION_STATE_TERMINATED, DebugSession
+
+    script = tmp_path / "lp_diff.py"
+    script.write_text(
+        "total = 0\nfor i in range(3):\n    total += (i + 1) * 10\nprint('DONE', total)\n",
+        encoding="utf-8",
+    )
+
+    session = DebugSession(request_timeout=10.0)
+    started = await session.start(
+        str(script),
+        cwd=str(tmp_path),
+        breakpoints=[
+            {"file": str(script), "line": 3},
+        ],
+        wait_for_stop=True,
+        include_snapshot=True,
+    )
+    assert started["status"] == SESSION_STATE_PAUSED
+    # Step over once inside the loop and continue to next hit to observe changed_locals.
+    next_hit = await session.cont(wait=True, timeout_seconds=10.0, include_snapshot=True)
+    assert next_hit["status"] == SESSION_STATE_PAUSED
+    assert next_hit["snapshot"]["changed_locals"]["total"] == {"before": "0", "after": "10"}
+
+    # Replace breakpoint with a non-breaking logpoint and run to completion.
+    # At the second hit on line 3 total is 10, so resuming executes iteration 2
+    # (bringing total to 30) and iteration 3 logs `LP total=30`.
+    await session.clear_breakpoints()
+    await session.set_breakpoint(str(script), 3, log_message="LP total={total}")
+    ended = await session.cont(wait=True, timeout_seconds=10.0)
+    assert ended["status"] == SESSION_STATE_TERMINATED
+    out = await session.get_output(stream="stdout")
+    assert "LP total=30" in out["stdout"]
+    assert "DONE 60" in out["stdout"]
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_debugpy_attach_and_non_destructive_detach(tmp_path: pathlib.Path):
+    import socket
+    import sys
+
+    from glasspane.session import SESSION_STATE_PAUSED, DebugSession
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    script = tmp_path / "attach_target.py"
+    script.write_text(
+        "x = 10\ny = x + 32\nprint('ATTACH_OK', y, flush=True)\n",
+        encoding="utf-8",
+    )
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-Xfrozen_modules=off",
+        "-m",
+        "debugpy",
+        "--listen",
+        f"127.0.0.1:{port}",
+        "--wait-for-client",
+        str(script),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        # Retry briefly until debugpy opens the loopback listener.
+        session = DebugSession(request_timeout=10.0)
+        last_err: Exception | None = None
+        for _ in range(40):
+            try:
+                started = await session.attach(
+                    host="127.0.0.1",
+                    port=port,
+                    cwd=str(tmp_path),
+                    breakpoints=[{"file": str(script), "line": 3}],
+                    wait_for_stop=True,
+                    wait_timeout_seconds=10.0,
+                    include_snapshot=True,
+                )
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                await asyncio.sleep(0.05)
+        else:
+            raise AssertionError(f"Failed to attach to debugpy: {last_err}")
+
+        assert started["attached"] is True
+        assert started["status"] == SESSION_STATE_PAUSED
+        local_map = {v["name"]: v["value"] for v in started["snapshot"]["locals"]}
+        assert local_map["y"] == "42"
+
+        detached = await session.terminate()
+        assert detached["status"] == "detached"
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        assert proc.returncode == 0
+        assert "ATTACH_OK 42" in stdout.decode("utf-8")
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()

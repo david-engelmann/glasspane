@@ -634,3 +634,100 @@ async def test_close_cleans_up_adapter_temp_files(tmp_path: Path):
     assert temp_bin.exists()
     await session.close()
     assert not temp_bin.exists()
+
+
+async def test_logpoint_preserved_changed_locals_and_attach_detach(tmp_path: Path):
+    script = _make_target(tmp_path)
+    recorded_bps: list[list[dict[str, Any]]] = []
+    disconnect_args: list[dict[str, Any]] = []
+    var_step = {"count": 0}
+
+    class _AttachableInMemoryAdapter(_InMemoryAdapter):
+        async def attach(
+            self,
+            *,
+            host: str | None = None,
+            port: int | None = None,
+            pid: int | None = None,
+            cwd: str | None = None,
+            max_output_bytes: int = 1_048_576,
+        ) -> AdapterSession:
+            sess = await self.launch(str(script), cwd=cwd, max_output_bytes=max_output_bytes)
+            sess.launch_arguments = {"request": "attach"}
+            return sess
+
+    base = _standard_handler(
+        {
+            "stackTrace": {
+                "stackFrames": [
+                    {
+                        "id": 1,
+                        "name": "worker",
+                        "line": 1,
+                        "source": {"path": str(script)},
+                    }
+                ]
+            },
+            "scopes": {"scopes": [{"name": "Locals", "variablesReference": 9}]},
+        }
+    )
+
+    def handler(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        cmd = msg["command"]
+        if cmd == "attach":
+            transport.send({"type": "event", "event": "initialized"})
+            return
+        if cmd == "setBreakpoints":
+            recorded_bps.append(msg["arguments"]["breakpoints"])
+        elif cmd == "disconnect":
+            disconnect_args.append(msg.get("arguments", {}))
+        elif cmd == "variables":
+            var_step["count"] += 1
+            vars_out = (
+                [{"name": "total", "value": "0", "type": "int", "variablesReference": 0}]
+                if var_step["count"] == 1
+                else [
+                    {"name": "total", "value": "100", "type": "int", "variablesReference": 0},
+                    {"name": "item", "value": "50", "type": "int", "variablesReference": 0},
+                ]
+            )
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": msg["seq"],
+                    "command": cmd,
+                    "success": True,
+                    "body": {"variables": vars_out},
+                }
+            )
+            return
+        base(msg, transport)
+
+    adapter = _AttachableInMemoryAdapter(handler)
+    session = DebugSession(adapter=adapter)
+    attached = await session.attach(host="127.0.0.1", port=5678)
+    assert attached["attached"] is True
+    assert adapter.transport is not None
+
+    await session.set_breakpoint(str(script), 1, log_message="total={total}")
+    await session.set_breakpoint(str(script), 2)
+    assert recorded_bps[-1][0]["logMessage"] == "total={total}"
+    await session.remove_breakpoint(str(script), 2)
+    assert recorded_bps[-1] == [{"line": 1, "logMessage": "total={total}"}]
+
+    adapter.transport.send(
+        {"type": "event", "event": "stopped", "body": {"threadId": 1, "reason": "breakpoint"}}
+    )
+    await session.wait_for_stop(timeout_seconds=1.0)
+    snap1 = await session.inspect()
+    assert snap1["changed_locals"] == {}
+    assert snap1["added_locals"] == {}
+
+    snap2 = await session.inspect()
+    assert snap2["changed_locals"] == {"total": {"before": "0", "after": "100"}}
+    assert snap2["added_locals"] == {"item": "50"}
+
+    # Detach defaults to terminateDebuggee=False for attach sessions.
+    res = await session.terminate()
+    assert res["status"] == "detached"
+    assert disconnect_args == [{"terminateDebuggee": False}]
