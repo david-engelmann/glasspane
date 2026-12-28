@@ -202,21 +202,80 @@ async def debug_launch(
 
 
 @mcp.tool(annotations=_EXECUTE_TOOL)
+async def debug_attach(
+    adapter: str = "debugpy",
+    host: str = "127.0.0.1",
+    port: int | None = None,
+    pid: int | None = None,
+    cwd: str | None = None,
+    breakpoints: list[dict[str, Any]] | None = None,
+    exception_filters: list[str] | None = None,
+    wait_for_stop: bool = False,
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
+) -> dict:
+    """Attach to an already-running debugger endpoint or local process.
+
+    Safety: TCP attach is restricted to loopback hosts (`127.0.0.1`, `localhost`,
+    `::1`) unless glasspane is started with `--allow-remote-attach` (or
+    `GLASSPANE_ALLOW_REMOTE_ATTACH=1`). Calling `debug_terminate` after attach
+    detaches without killing the target by default (`terminate_debuggee=False`).
+
+    Args:
+        adapter: `debugpy` (uses `port`), `delve` (`port` or `pid`), or `lldb-dap` (`pid`).
+        host: DAP server host when attaching via `port` (default `"127.0.0.1"`).
+        port: TCP port of a listening DAP server (e.g. `debugpy --listen`).
+        pid: local process ID to attach to (`lldb-dap` or `delve`).
+        cwd: optional working directory for the adapter process.
+        breakpoints: optional initial breakpoints registered before `configurationDone`.
+        exception_filters: optional initial DAP exception filters.
+        wait_for_stop: wait for the first stop event before returning.
+        timeout_seconds: timeout for `wait_for_stop`.
+        include_snapshot: when stopping, include a side-effect-free `debug_inspect` snapshot.
+    """
+    global _session
+    async with _state_lock:
+        if _session is not None:
+            previous = _session
+            _session = None
+            await previous.close()
+        try:
+            adapter_impl = create_adapter(adapter)
+            session = DebugSession(adapter=adapter_impl, policy=_policy)
+            result = await session.attach(
+                host=host,
+                port=port,
+                pid=pid,
+                cwd=cwd,
+                breakpoints=breakpoints,
+                exception_filters=exception_filters,
+                wait_for_stop=wait_for_stop,
+                wait_timeout_seconds=timeout_seconds,
+                include_snapshot=include_snapshot,
+            )
+            _session = session
+            return result
+        except Exception as exc:  # noqa: BLE001
+            return _format_error(exc)
+
+
+@mcp.tool(annotations=_EXECUTE_TOOL)
 async def debug_set_breakpoint(
     file: str,
     line: int,
     condition: str | None = None,
     hit_condition: str | None = None,
+    log_message: str | None = None,
 ) -> dict:
-    """Place or update a breakpoint at `(file, line)`.
+    """Place or update a breakpoint or non-breaking logpoint at `(file, line)`.
 
-    Warning: `condition` and `hit_condition` are evaluated inside the running
-    debuggee whenever the line is reached and can execute arbitrary code or
-    mutate program state.
+    Warning: `condition`, `hit_condition`, and `{expression}` placeholders in
+    `log_message` are evaluated inside the running debuggee whenever the line is
+    reached and can execute arbitrary code or mutate program state.
     """
     try:
         session = await _require_session()
-        return await session.set_breakpoint(file, line, condition, hit_condition)
+        return await session.set_breakpoint(file, line, condition, hit_condition, log_message)
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
@@ -488,19 +547,61 @@ async def debug_threads() -> dict:
 
 
 @mcp.tool(annotations=_TERMINATE_TOOL)
-async def debug_terminate() -> dict:
-    """End the debug session and terminate the debuggee process group."""
+async def debug_terminate(terminate_debuggee: bool | None = None) -> dict:
+    """End the debug session (terminates launched processes; detaches attached ones by default)."""
     global _session
     async with _state_lock:
         try:
             session = await _require_session()
-            result = await session.terminate()
+            result = await session.terminate(terminate_debuggee=terminate_debuggee)
             _session = None
             return result
         except Exception as exc:  # noqa: BLE001
             if _session is not None and _session.state == SESSION_STATE_TERMINATED:
                 _session = None
             return _format_error(exc)
+
+
+# ---------------------------------------------------------------------- prompts
+
+
+@mcp.prompt()
+def debug_failing_test(test_target: str, failure_hint: str = "") -> str:
+    """Workflow prompt to diagnose a failing test without temporary print() edits."""
+    hint = f" Failure hint: {failure_hint}." if failure_hint.strip() else ""
+    return (
+        f"Use glasspane to debug `{test_target}` with zero edits to source files.{hint} "
+        "Set a breakpoint at the failing assertion or suspect line via `debug_launch` "
+        "(`module='pytest'` for Python tests, or point `program` at `*_test.go` for Go) "
+        "with `wait_for_stop=True` and `include_snapshot=True`. Inspect `locals`, "
+        "`changed_locals`, and `source_snippet`, step with `debug_step_over(wait=True, "
+        "include_snapshot=True)` if needed, finish with `debug_terminate()`, and report "
+        "the exact root cause."
+    )
+
+
+@mcp.prompt()
+def diagnose_exception(program: str, args: str = "") -> str:
+    """Workflow prompt to catch an uncaught exception at its origin frame."""
+    arg_clause = f" with args `{args}`" if args.strip() else ""
+    return (
+        f"Launch `{program}`{arg_clause} using `debug_launch` with "
+        "`exception_filters=['uncaught']`, `wait_for_stop=True`, and "
+        "`include_snapshot=True`. Read `snapshot.exception`, `snapshot.frames`, and "
+        "`snapshot.locals` (avoid `debug_evaluate` unless necessary), finish with "
+        "`debug_terminate()`, and explain the root cause and fix."
+    )
+
+
+@mcp.prompt()
+def trace_without_editing(program: str, file: str, line: int, expression: str) -> str:
+    """Workflow prompt to trace runtime values using a non-breaking logpoint."""
+    return (
+        f"Launch `{program}` with `debug_launch` and a logpoint at `{file}:{line}` "
+        f"(`log_message='{expression}'`), run to completion, read the captured trace "
+        "with `debug_get_output(stream='stdout')`, and finish with `debug_terminate()`. "
+        "Do not edit any source files."
+    )
 
 
 # ---------------------------------------------------------------------- resources
@@ -567,6 +668,7 @@ def build_mcp_config(
     allowed_roots: list[str] | None = None,
     timeout: float | None = None,
     allow_repl: bool = False,
+    allow_remote_attach: bool = False,
 ) -> str:
     """Render copy-paste MCP configuration for a supported client."""
     command = python_executable or sys.executable
@@ -577,6 +679,8 @@ def build_mcp_config(
         args.extend(["--timeout", str(timeout)])
     if allow_repl:
         args.append("--allow-repl")
+    if allow_remote_attach:
+        args.append("--allow-remote-attach")
 
     normalized = client.strip().lower()
     if normalized == "claude-code":
@@ -646,6 +750,11 @@ def _add_server_policy_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Allow debug_evaluate(context='repl') for full statement execution.",
     )
+    parser.add_argument(
+        "--allow-remote-attach",
+        action="store_true",
+        help="Allow debug_attach to connect to non-loopback hosts.",
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -669,6 +778,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         cfg_parser.add_argument("--timeout", type=float, default=None)
         cfg_parser.add_argument("--allow-repl", action="store_true")
+        cfg_parser.add_argument("--allow-remote-attach", action="store_true")
         parsed = cfg_parser.parse_args(args_list[1:])
         print(
             build_mcp_config(
@@ -676,6 +786,7 @@ def main(argv: list[str] | None = None) -> None:
                 allowed_roots=parsed.allowed_roots,
                 timeout=parsed.timeout,
                 allow_repl=parsed.allow_repl,
+                allow_remote_attach=parsed.allow_remote_attach,
             )
         )
         return
@@ -706,6 +817,7 @@ def main(argv: list[str] | None = None) -> None:
             else parsed.max_output_bytes
         ),
         allow_repl_evaluate=env_policy.allow_repl_evaluate or parsed.allow_repl,
+        allow_remote_attach=env_policy.allow_remote_attach or parsed.allow_remote_attach,
     )
     configure_policy(policy)
     logging.basicConfig(level=logging.INFO)

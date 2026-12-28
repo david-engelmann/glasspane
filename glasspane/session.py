@@ -27,6 +27,7 @@ from typing import Any
 
 from .adapters import (
     Adapter,
+    AdapterSession,
     DebugpyAdapter,
     cancel_tasks,
     terminate_process_group,
@@ -41,6 +42,7 @@ from .security import (
     SecurityError,
     is_path_within_allowed_roots,
     validate_args,
+    validate_attach_target,
     validate_breakpoint_specs,
     validate_condition,
     validate_env,
@@ -108,6 +110,7 @@ class DebugSession:
         request_timeout: float | None = None,
         max_output_bytes: int | None = None,
         allow_repl_evaluate: bool | None = None,
+        allow_remote_attach: bool | None = None,
     ):
         self.adapter: Adapter = adapter or DebugpyAdapter()
         base_policy = policy or LaunchPolicy()
@@ -124,6 +127,11 @@ class DebugSession:
                 if allow_repl_evaluate is None
                 else allow_repl_evaluate
             ),
+            allow_remote_attach=(
+                base_policy.allow_remote_attach
+                if allow_remote_attach is None
+                else allow_remote_attach
+            ),
         )
         self.client: DAPClient | None = None
         self._process: asyncio.subprocess.Process | None = None
@@ -135,6 +143,8 @@ class DebugSession:
         self._launch_error: BaseException | None = None
         self._cleanup_paths: list[Path] = []
         self._capabilities: dict[str, Any] = {}
+        self._is_attach = False
+        self._last_frame_locals: dict[tuple[str | None, str | None], dict[str, str]] = {}
 
         self.program: str | None = None
         self.module: str | None = None
@@ -248,10 +258,74 @@ class DebugSession:
         if clean_python is not None:
             launch_kwargs["python_executable"] = clean_python
 
+        self._is_attach = False
         adapter_session = await self.adapter.launch(
             str(resolved_program) if resolved_program is not None else None,
             **launch_kwargs,
         )
+        return await self._run_handshake(
+            adapter_session,
+            clean_breakpoints=clean_breakpoints,
+            clean_exception_filters=clean_exception_filters,
+            wait_for_stop=wait_for_stop,
+            wait_timeout_seconds=wait_timeout_seconds,
+            include_snapshot=include_snapshot,
+        )
+
+    async def attach(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        pid: int | None = None,
+        cwd: str | None = None,
+        breakpoints: list[dict[str, Any]] | None = None,
+        exception_filters: list[str] | None = None,
+        wait_for_stop: bool = False,
+        wait_timeout_seconds: float | None = None,
+        include_snapshot: bool = False,
+    ) -> dict:
+        clean_host, clean_port, clean_pid = validate_attach_target(host, port, pid, self.policy)
+        clean_breakpoints = validate_breakpoint_specs(breakpoints, self.policy)
+        clean_exception_filters = (
+            validate_exception_filters(exception_filters) if exception_filters is not None else None
+        )
+        if wait_timeout_seconds is not None:
+            validate_timeout(wait_timeout_seconds, field_name="wait_timeout_seconds")
+
+        self.program = None
+        self.module = None
+        self.cwd = cwd
+        self._launch_error = None
+        self._launch_failed_event.clear()
+        self._is_attach = True
+
+        adapter_session = await self.adapter.attach(
+            host=clean_host,
+            port=clean_port,
+            pid=clean_pid,
+            cwd=cwd,
+            max_output_bytes=self.policy.max_output_bytes,
+        )
+        return await self._run_handshake(
+            adapter_session,
+            clean_breakpoints=clean_breakpoints,
+            clean_exception_filters=clean_exception_filters,
+            wait_for_stop=wait_for_stop,
+            wait_timeout_seconds=wait_timeout_seconds,
+            include_snapshot=include_snapshot,
+        )
+
+    async def _run_handshake(
+        self,
+        adapter_session: AdapterSession,
+        *,
+        clean_breakpoints: list[dict[str, Any]],
+        clean_exception_filters: list[str] | None,
+        wait_for_stop: bool,
+        wait_timeout_seconds: float | None,
+        include_snapshot: bool,
+    ) -> dict:
         self._process = adapter_session.process
         self._drain_tasks = list(adapter_session.drain_tasks)
         self._cleanup_paths = list(adapter_session.cleanup_paths)
@@ -292,9 +366,9 @@ class DebugSession:
             )
             self._capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
 
-            # DAP handshake ordering (required by debugpy, lldb-dap, and delve):
-            #   1. Send `launch`/`attach` without awaiting yet — debugpy holds the
-            #      response until after `configurationDone`, while delve resolves
+            # DAP handshake ordering (required by debugpy, lldb-dap, delve, and node):
+            #   1. Send `launch`/`attach` without awaiting yet — debugpy/node hold
+            #      the response until after `configurationDone`, while delve resolves
             #      it early before emitting `initialized`.
             #   2. Wait for `initialized` (or early launch *error* / disconnect).
             #   3. Register initial breakpoints & exception filters before
@@ -355,6 +429,8 @@ class DebugSession:
                         spec["condition"] = bp["condition"]
                     if bp["hit_condition"] is not None:
                         spec["hitCondition"] = bp["hit_condition"]
+                    if bp.get("log_message") is not None:
+                        spec["logMessage"] = bp["log_message"]
                     by_line[bp["line"]] = spec
                 for resolved_file, by_line in grouped.items():
                     ordered = [by_line[ln] for ln in sorted(by_line)]
@@ -373,6 +449,7 @@ class DebugSession:
                 "adapter": adapter_session.adapter_id or self.adapter.adapter_id,
                 "program": self.program,
                 "cwd": self.cwd,
+                "attached": self._is_attach,
                 "adapter_capabilities": dict(self._capabilities),
             }
             if self.module is not None:
@@ -405,20 +482,26 @@ class DebugSession:
             await self.close()
             raise
 
-    async def terminate(self) -> dict:
+    async def terminate(self, *, terminate_debuggee: bool | None = None) -> dict:
         self._require_active()
+        should_terminate = (
+            (not self._is_attach) if terminate_debuggee is None else terminate_debuggee
+        )
         client = self.client
         if client is not None and not client.closed:
             try:
                 await client.request(
                     "disconnect",
-                    {"terminateDebuggee": True},
+                    {"terminateDebuggee": should_terminate},
                     timeout=min(self.policy.request_timeout, _DISCONNECT_TIMEOUT),
                 )
             except Exception:  # noqa: BLE001
-                logger.debug("disconnect request failed; terminating process group", exc_info=True)
+                logger.debug("disconnect request failed; closing transport", exc_info=True)
         await self.close()
-        return {"status": "terminated", "exit_code": self.exit_code}
+        return {
+            "status": "terminated" if should_terminate else "detached",
+            "exit_code": self.exit_code,
+        }
 
     async def close(self) -> None:
         async with self._close_lock:
@@ -449,6 +532,7 @@ class DebugSession:
                 with contextlib.suppress(OSError):
                     path.unlink(missing_ok=True)
             self._cleanup_paths.clear()
+            self._last_frame_locals.clear()
 
     # ---------------------------------------------------------------- tools
 
@@ -515,12 +599,14 @@ class DebugSession:
         line: int,
         condition: str | None = None,
         hit_condition: str | None = None,
+        log_message: str | None = None,
     ) -> dict:
         self._require_active()
         resolved_file = str(validate_source_file(file, self.policy))
         clean_line = validate_line(line)
         clean_condition = validate_condition(condition, "condition")
         clean_hit_condition = validate_condition(hit_condition, "hit_condition")
+        clean_log_message = validate_condition(log_message, "log_message")
 
         existing = self.breakpoints.get(resolved_file, [])
         specs_by_line: dict[int, dict[str, Any]] = {}
@@ -530,6 +616,8 @@ class DebugSession:
                 spec["condition"] = bp["condition"]
             if bp.get("hit_condition"):
                 spec["hitCondition"] = bp["hit_condition"]
+            if bp.get("log_message"):
+                spec["logMessage"] = bp["log_message"]
             specs_by_line[bp["line"]] = spec
 
         new_spec: dict[str, Any] = {"line": clean_line}
@@ -537,6 +625,8 @@ class DebugSession:
             new_spec["condition"] = clean_condition
         if clean_hit_condition:
             new_spec["hitCondition"] = clean_hit_condition
+        if clean_log_message:
+            new_spec["logMessage"] = clean_log_message
         specs_by_line[clean_line] = new_spec
 
         breakpoints_to_set = [specs_by_line[ln] for ln in sorted(specs_by_line)]
@@ -556,6 +646,8 @@ class DebugSession:
                 spec["condition"] = bp["condition"]
             if bp.get("hit_condition"):
                 spec["hitCondition"] = bp["hit_condition"]
+            if bp.get("log_message"):
+                spec["logMessage"] = bp["log_message"]
             remaining.append(spec)
         return await self._sync_breakpoints(resolved_file, remaining)
 
@@ -736,19 +828,20 @@ class DebugSession:
         if clean_max_locals > 0 and isinstance(selected_frame_id, int):
             scopes_body = await self.scopes(selected_frame_id)
             scope_entries = scopes_body.get("scopes", []) or []
-            preferred = next(
-                (
-                    s
-                    for s in scope_entries
-                    if isinstance(s.get("name"), str)
-                    and s["name"].strip().lower() in {"locals", "local"}
-                    and isinstance(s.get("variablesReference"), int)
-                    and s["variablesReference"] > 0
-                ),
-                None,
-            )
-            if preferred is None:
-                preferred = next(
+            # In V8 (Node.js/TypeScript), `const`/`let` bindings live in `Block`
+            # scopes while parameters live in `Local`. Merge non-expensive local
+            # and block scopes so agents see all active variables in one pass.
+            selected_scopes = [
+                s
+                for s in scope_entries
+                if isinstance(s.get("name"), str)
+                and s["name"].strip().lower() in {"locals", "local", "block"}
+                and not s.get("expensive")
+                and isinstance(s.get("variablesReference"), int)
+                and s["variablesReference"] > 0
+            ]
+            if not selected_scopes:
+                fallback = next(
                     (
                         s
                         for s in scope_entries
@@ -758,19 +851,49 @@ class DebugSession:
                     ),
                     None,
                 )
-            if preferred is not None:
-                vars_body = await self.variables(preferred["variablesReference"])
+                if fallback is not None:
+                    selected_scopes = [fallback]
+
+            seen_names: set[str] = set()
+            for scope_entry in selected_scopes:
+                vars_body = await self.variables(scope_entry["variablesReference"])
                 raw_vars = vars_body.get("variables", []) or []
-                locals_truncated = len(raw_vars) > clean_max_locals
-                for var in raw_vars[:clean_max_locals]:
+                for var in raw_vars:
+                    name = var.get("name")
+                    if isinstance(name, str):
+                        if name in seen_names:
+                            continue
+                        seen_names.add(name)
+                    if len(locals_list) >= clean_max_locals:
+                        locals_truncated = True
+                        break
                     locals_list.append(
                         {
-                            "name": var.get("name"),
+                            "name": name,
                             "value": var.get("value"),
                             "type": var.get("type"),
                             "variables_reference": var.get("variablesReference", 0),
                         }
                     )
+                if locals_truncated:
+                    break
+
+        frame_key = (selected_file, selected.get("name"))
+        current_local_map = {
+            str(entry["name"]): str(entry["value"])
+            for entry in locals_list
+            if entry.get("name") is not None
+        }
+        prev_local_map = self._last_frame_locals.get(frame_key)
+        changed_locals: dict[str, dict[str, str]] = {}
+        added_locals: dict[str, str] = {}
+        if prev_local_map is not None:
+            for name, val in current_local_map.items():
+                if name not in prev_local_map:
+                    added_locals[name] = val
+                elif prev_local_map[name] != val:
+                    changed_locals[name] = {"before": prev_local_map[name], "after": val}
+        self._last_frame_locals[frame_key] = current_local_map
 
         snapshot: dict[str, Any] = {
             "stopped": self._stopped_dict(),
@@ -787,6 +910,8 @@ class DebugSession:
             "total_frames": len(raw_frames),
             "locals": locals_list,
             "locals_truncated": locals_truncated,
+            "changed_locals": changed_locals,
+            "added_locals": added_locals,
         }
         if source_note is not None:
             snapshot["source_note"] = source_note
@@ -891,6 +1016,7 @@ class DebugSession:
                     "requested_line": spec["line"],
                     "condition": spec.get("condition"),
                     "hit_condition": spec.get("hitCondition"),
+                    "log_message": spec.get("logMessage"),
                     "verified": bool(v.get("verified", False)),
                     "id": v.get("id"),
                     "message": v.get("message"),
