@@ -4,6 +4,40 @@ All notable changes to `glasspane` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- **Zero-dependency Node.js & TypeScript adapter (`adapter="node"`)**: built-in
+  `_node_dap_bridge.mjs` speaks DAP over stdio to Node's V8 Inspector
+  (`--inspect-brk=127.0.0.1:0`) with zero npm downloads or `vscode-js-debug`
+  required. Verified live on both JavaScript and TypeScript (Node >= 22.6).
+- **C++ (`lldb-dap`) verified end-to-end**: added `examples/buggy_total.cpp` and
+  `tests/test_cpp_lldb_integration.py` (passing on macOS and Ubuntu CI),
+  bringing `glasspane` to **6 verified languages / 7 targets** (Python,
+  JavaScript, TypeScript, Go, C, C++, Rust).
+- **Non-breaking logpoints (`log_message`)**: supported on
+  `debug_set_breakpoint` and initial compound `breakpoints`, preserved across
+  sibling updates/removals, and verified live on both `debugpy` and `node`.
+- **Changed-locals diffs (`changed_locals`, `added_locals`)**: `debug_inspect`
+  tracks prior local values per `(file, function)` and surfaces exact
+  before/after diffs across steps.
+- **V8 `Block` + `Local` scope merging**: `debug_inspect` merges non-expensive
+  `Local`/`Locals`/`Block` scopes so JS/TS `const`/`let` bindings appear
+  directly in `snapshot.locals`.
+- **`debug_attach` & non-destructive detach**: attach to listening DAP servers
+  (`debugpy`/`delve` `port`) or local PIDs (`lldb-dap`/`delve`), loopback-only
+  by default (`--allow-remote-attach` / `GLASSPANE_ALLOW_REMOTE_ATTACH=1` to
+  opt in). `debug_terminate` defaults to `terminate_debuggee=False` for attach
+  sessions.
+- **Built-in MCP prompt templates**: `debug_failing_test`,
+  `diagnose_exception`, and `trace_without_editing`.
+- **Container & CI upgrades**: added `node-linux` (Node 22) CI job, bundled
+  `*.mjs` in wheel/sdist via `package-data`, and added `nodejs` to `Dockerfile`.
+
+### Changed
+- Pointed HOL Guard badge/link to `/attestations` so it always displays the
+  latest release attestation.
+
 ## [0.3.0] - 2026-12-28
 
 ### Added

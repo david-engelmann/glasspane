@@ -1,7 +1,7 @@
 # Example Fixtures
 
 Self-contained buggy programs for testing and demonstrating `glasspane` across
-Python, C, Go, and Rust.
+Python, JavaScript, TypeScript, C, C++, Go, and Rust.
 
 ## Python (`adapter="debugpy"`)
 
@@ -22,11 +22,19 @@ Python, C, Go, and Rust.
 | [`buggy_state_machine.py`](buggy_state_machine.py) | Missing `complete` → `done` transition out of `processing` |
 | [`buggy_strip_whitespace.py`](buggy_strip_whitespace.py) | `str.strip(chars)` removes characters instead of whitespace |
 
-## C (`adapter="lldb-dap"`)
+## JavaScript & TypeScript (`adapter="node"`)
+
+| Fixture | Bug pattern |
+|---|---|
+| [`buggy_total.js`](buggy_total.js) | Loop stops at `orders.length - 1`, skipping the final order |
+| [`buggy_total.ts`](buggy_total.ts) | Strict `>` filter drops orders equal to threshold (Node >= 22.6) |
+
+## C & C++ (`adapter="lldb-dap"`)
 
 | Fixture | Bug pattern |
 |---|---|
 | [`buggy_total.c`](buggy_total.c) | Loop stops at `count - 1`, skipping the final order (compile with `cc -g -O0`) |
+| [`buggy_total.cpp`](buggy_total.cpp) | Loop stops at `orders.size() - 1`, skipping the final order (compile with `clang++ -std=c++17 -g -O0`) |
 
 ## Go (`adapter="delve"`)
 

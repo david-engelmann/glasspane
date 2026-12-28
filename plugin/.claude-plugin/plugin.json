@@ -3,7 +3,7 @@
     "name": "David Engelmann",
     "url": "https://github.com/david-engelmann"
   },
-  "description": "DAP-to-MCP bridge giving coding agents real breakpoints, stepping, stack frames, and variable inspection across Python (debugpy), C & Rust (lldb-dap), and Go (delve).",
+  "description": "DAP-to-MCP bridge giving coding agents real breakpoints, logpoints, stepping, stack frames, and variable inspection across Python, JS/TS, Go, C, C++, and Rust.",
   "homepage": "https://david-engelmann.github.io/glasspane/",
   "icon": "./icon.png",
   "keywords": ["dap", "debug-adapter-protocol", "debugger", "mcp", "debugpy", "lldb-dap", "delve", "ai-agents"],
@@ -16,5 +16,5 @@
   },
   "name": "glasspane",
   "repository": "https://github.com/david-engelmann/glasspane",
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

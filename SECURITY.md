@@ -1,6 +1,6 @@
 # Security Policy
 
-`glasspane` bridges MCP-aware AI agents to live debuggers (`debugpy`,
+`glasspane` bridges MCP-aware AI agents to live debuggers (`debugpy`, `node`,
 `lldb-dap`, and `delve`). Because debugging inherently executes local programs and evaluates
 expressions inside a target process, treat `glasspane` as a **local developer
 tool operating within the trust boundary of the host user account**.
@@ -23,7 +23,7 @@ tool operating within the trust boundary of the host user account**.
      live outside the workspace.
 
 2. **Expression evaluation side effects (`debug_evaluate`, breakpoint conditions)**
-   - Both `debug_evaluate` and conditional/hit-count breakpoints execute inside
+   - Both `debug_evaluate` and conditional/hit-count/logpoint breakpoints execute inside
      the paused debuggee process and **can have side effects** (calling
      functions, mutating objects, performing I/O).
    - `debug_evaluate` defaults to `context="watch"`, which rejects assignment
@@ -35,8 +35,12 @@ tool operating within the trust boundary of the host user account**.
      `debug_variables` for pure inspection without evaluating expressions.
 
 3. **Process isolation, timeouts, and teardown**
-   - `debugpy` (`python -m debugpy.adapter`) and `lldb-dap` communicate over
-     stdio pipes — no listening TCP socket is bound.
+   - `debugpy` (`python -m debugpy.adapter`), `node` (built-in V8 Inspector bridge),
+     and `lldb-dap` communicate over stdio pipes — no listening TCP socket is bound.
+   - `debug_attach` restricts TCP attaches to loopback hosts (`127.0.0.1`,
+     `localhost`, `::1`) unless explicitly started with `--allow-remote-attach`
+     (or `GLASSPANE_ALLOW_REMOTE_ATTACH=1`), and defaults `debug_terminate` to
+     non-destructive detach (`terminateDebuggee=False`) for attach sessions.
    - `delve` uses `dlv dap --client-addr=127.0.0.1:<port>`: `glasspane` binds an
      ephemeral loopback listener for a single connection and closes the listener
      immediately once `dlv` connects.
@@ -52,8 +56,8 @@ tool operating within the trust boundary of the host user account**.
      deadlock pipes or exhaust memory.
 
 4. **MCP Tool Annotations**
-   - All 21 tools declare MCP `ToolAnnotations`: `debug_launch`, `debug_evaluate`,
-     `debug_set_breakpoint`, and `debug_terminate` are marked
+   - All 22 tools declare MCP `ToolAnnotations`: `debug_launch`, `debug_attach`,
+     `debug_evaluate`, `debug_set_breakpoint`, and `debug_terminate` are marked
      `destructiveHint=True`; pure inspection tools (`debug_inspect`,
      `debug_get_output`, `debug_exception_info`, `debug_stack_trace`,
      `debug_scopes`, `debug_variables`, `debug_threads`,

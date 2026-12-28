@@ -108,7 +108,7 @@ def list_adapter_status() -> list[dict[str, Any]]:
             "implemented": True,
             "available": node_path is not None,
             "executable": node_path,
-            "status": "experimental",
+            "status": "verified (JS, TS)",
         },
         {
             "adapter": "lldb-dap",
@@ -116,7 +116,7 @@ def list_adapter_status() -> list[dict[str, Any]]:
             "implemented": True,
             "available": lldb_path is not None,
             "executable": lldb_path,
-            "status": "verified (C, Rust); untested (C++)",
+            "status": "verified (C, C++, Rust)",
         },
         {
             "adapter": "delve",

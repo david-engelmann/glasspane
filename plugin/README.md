@@ -16,9 +16,10 @@ glasspane doctor
 ```
 
 Verified adapters:
-- **Python** via `debugpy` (installed with `glasspane`; auto-detects project `.venv` and supports `module="pytest"`)
-- **C & Rust (Linux CI)** via `lldb-dap` (Xcode Command Line Tools on macOS or `lldb` on Linux)
-- **Go** via `delve` (`go install github.com/go-delve/delve/cmd/dlv@latest`; supports `exec`, `.go`, and `*_test.go` with temp-binary cleanup)
+- **Python** via `debugpy` (installed with `glasspane`; auto-detects project `.venv`, supports `module="pytest"`, logpoints, and `attach`)
+- **JavaScript & TypeScript** via built-in `node` V8 Inspector bridge (zero npm downloads; TS requires Node >= 22.6)
+- **C, C++ & Rust (Linux CI)** via `lldb-dap` (Xcode Command Line Tools on macOS or `lldb` on Linux)
+- **Go** via `delve` (`go install github.com/go-delve/delve/cmd/dlv@latest`; supports `exec`, `.go`, `*_test.go` with temp-binary cleanup, and `attach`)
 
 ## Security
 

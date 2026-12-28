@@ -6,7 +6,7 @@
   <title>glasspane — DAP ↔ MCP bridge for AI coding agents</title>
   <meta name="description" content="A pane through which an AI agent can see into a running program. Real breakpoints, stepping, stack frames, and variable inspection over MCP." />
   <meta property="og:title" content="glasspane — Real debugger access for AI agents" />
-  <meta property="og:description" content="DAP↔MCP bridge for Python (debugpy), C &amp; Rust (lldb-dap), and Go (delve). Stop debugging with print() loops." />
+  <meta property="og:description" content="DAP↔MCP bridge for Python, JavaScript, TypeScript, Go, C, C++, and Rust. Stop debugging with print() loops." />
   <meta property="og:image" content="https://david-engelmann.github.io/glasspane/assets/social-card.png" />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -127,7 +127,7 @@
         <a class="btn" href="https://glama.ai/mcp/servers/david-engelmann/glasspane">Glama</a>
         <a class="btn" href="https://github.com/david-engelmann/glasspane/releases">Releases</a>
         <a class="btn" href="https://registry.modelcontextprotocol.io/v0/servers?search=glasspane">MCP Registry</a>
-        <a class="btn" href="https://github.com/david-engelmann/glasspane/attestations/85418685">HOL Guard: A (100/100)</a>
+        <a class="btn" href="https://github.com/david-engelmann/glasspane/attestations">HOL Guard: A (100/100)</a>
       </div>
 
       <div class="demo-frame">
@@ -150,11 +150,12 @@
         </thead>
         <tbody>
           <tr><td><strong>Python</strong></td><td><code>debugpy</code> (<code>python -m debugpy.adapter</code>)</td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
+          <tr><td><strong>JavaScript</strong></td><td><code>node</code> (built-in V8 Inspector bridge)</td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
+          <tr><td><strong>TypeScript</strong></td><td><code>node</code> (built-in V8 Inspector bridge)</td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
           <tr><td><strong>C</strong></td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
+          <tr><td><strong>C++</strong></td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
           <tr><td><strong>Rust</strong></td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-ok">Verified (Linux CI)</span></td></tr>
           <tr><td><strong>Go</strong></td><td><code>delve</code> (<code>dlv dap --client-addr</code>)</td><td>1-shot loopback</td><td><span class="badge b-ok">Verified (macOS + Linux)</span></td></tr>
-          <tr><td>C++</td><td><code>lldb-dap</code></td><td>stdio</td><td><span class="badge b-plan">Untested</span></td></tr>
-          <tr><td>Node.js / TS</td><td><code>vscode-js-debug</code></td><td>&mdash;</td><td><span class="badge b-plan">Planned</span></td></tr>
         </tbody>
       </table>
     </section>

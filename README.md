@@ -7,7 +7,7 @@
 [![Release](https://img.shields.io/github/v/release/david-engelmann/glasspane)](https://github.com/david-engelmann/glasspane/releases/latest)
 [![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.david--engelmann%2Fglasspane-0f172a)](https://registry.modelcontextprotocol.io/v0/servers?search=glasspane)
 [![Glama](https://img.shields.io/badge/Glama-verified-22c55e)](https://glama.ai/mcp/servers/david-engelmann/glasspane)
-[![HOL Guard](https://img.shields.io/badge/HOL%20Guard-A%20(100%2F100)-22c55e)](https://github.com/david-engelmann/glasspane/attestations/85418685)
+[![HOL Guard](https://img.shields.io/badge/HOL%20Guard-A%20(100%2F100)-22c55e)](https://github.com/david-engelmann/glasspane/attestations)
 [![Docs](https://img.shields.io/badge/docs-github%20pages-2dd4bf)](https://david-engelmann.github.io/glasspane/)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://github.com/david-engelmann/glasspane/blob/main/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/david-engelmann/glasspane/blob/main/LICENSE)
@@ -20,11 +20,12 @@ over MCP.
 ![Live terminal recording of glasspane debugging examples/buggy_aggregation.py](https://david-engelmann.github.io/glasspane/assets/demo.gif)
 
 ```text
-┌──────────────┐         ┌──────────────────────┐         ┌─────────────────────┐
-│  AI Agent    │  MCP    │  glasspane           │  DAP    │  debugpy.adapter    │
-│  Claude/     │◄───────►│  (FastMCP, stdio)    │◄───────►│  lldb-dap (stdio)   │
-│  Codex/Cursor│  stdio  │  timeouts + policy   │         │  dlv dap (1-shot)   │
-└──────────────┘         └──────────────────────┘         └─────────────────────┘
+┌──────────────┐         ┌──────────────────────┐         ┌───────────────────────────┐
+│  AI Agent    │  MCP    │  glasspane           │  DAP    │  debugpy.adapter (stdio)  │
+│  Claude/     │◄───────►│  (FastMCP, stdio)    │◄───────►│  node V8 bridge (stdio)   │
+│  Codex/Cursor│  stdio  │  timeouts + policy   │         │  lldb-dap (stdio)         │
+└──────────────┘         └──────────────────────┘         │  dlv dap (1-shot loopback)│
+                                                          └───────────────────────────┘
 ```
 
 Explicit `--allowed-root` workspace scoping, side-effect warnings baked into
@@ -84,7 +85,7 @@ under `cwd` (even without `debugpy` installed in that venv). For Go tests,
 point `program` at a `*_test.go` file (`delve` runs `mode="test"` and cleans
 up its temp binary on exit).
 
-See [`examples/README.md`](https://github.com/david-engelmann/glasspane/blob/main/examples/README.md) for all 17 fixtures across Python (14 `buggy_*.py`), C (`buggy_total.c`), Go (`buggy_total.go`), and Rust (`buggy_total.rs`).
+See [`examples/README.md`](https://github.com/david-engelmann/glasspane/blob/main/examples/README.md) for all 20 fixtures across Python (14 `buggy_*.py`), JavaScript (`buggy_total.js`), TypeScript (`buggy_total.ts`), C (`buggy_total.c`), C++ (`buggy_total.cpp`), Go (`buggy_total.go`), and Rust (`buggy_total.rs`).
 
 ---
 
@@ -94,12 +95,13 @@ Only adapters with passing end-to-end integration tests are marked **Verified**.
 
 | Language / Runtime | Adapter | Transport | Status | Tested With |
 |---|---|---|---|---|
-| **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified (macOS + Linux CI)** | `tests/test_debugpy_integration.py` (Python 3.10–3.13 Ubuntu CI; macOS 3.14) |
+| **Python** | `debugpy` (`python -m debugpy.adapter`) | stdio | **Verified (macOS + Linux CI)** | `tests/test_debugpy_integration.py` (Python 3.10–3.13 CI; macOS 3.14; launch, `module="pytest"`, `.venv`, logpoints, `attach`) |
+| **JavaScript** | `node` (built-in V8 Inspector bridge) | stdio | **Verified (macOS + Linux CI)** | `tests/test_node_integration.py` (Node 22 CI; macOS Node 23.4; zero npm downloads) |
+| **TypeScript** | `node` (built-in V8 Inspector bridge) | stdio | **Verified (macOS + Linux CI)** | `tests/test_node_integration.py` (native TS stripping, Node >= 22.6) |
 | **C** | `lldb-dap` | stdio | **Verified (macOS + Linux CI)** | `tests/test_lldb_integration.py` (Ubuntu `clang`/`lldb` CI; macOS Xcode 16.4) |
+| **C++** | `lldb-dap` | stdio | **Verified (macOS + Linux CI)** | `tests/test_cpp_lldb_integration.py` (Ubuntu `clang++`/`lldb` CI; macOS Apple clang 17) |
 | **Rust** | `lldb-dap` | stdio | **Verified (Linux CI)** | `tests/test_rust_lldb_integration.py` (Ubuntu `rustc`/`lldb-dap` CI) |
 | **Go** | `delve` (`dlv dap --client-addr`) | 1-shot loopback | **Verified (macOS + Linux CI)** | `tests/test_dlv_integration.py` (binary + `.go` + `mode="test"`) |
-| C++ | `lldb-dap` | stdio | Untested | Same `lldb-dap` adapter; no integration test run yet |
-| Node.js / TypeScript | `vscode-js-debug` | — | Planned | Not implemented |
 
 Check what is installed on your machine:
 
@@ -134,7 +136,7 @@ comes from Xcode Command Line Tools on macOS or the `lldb` package on Linux.
 Published distribution surfaces:
 - **PyPI:** `pip install glasspane` ([pypi.org/project/glasspane](https://pypi.org/project/glasspane/))
 - **GitHub Releases:** wheel, sdist, and `SHA256SUMS.txt` on every `v*` tag
-- **GHCR OCI image:** `ghcr.io/david-engelmann/glasspane-mcp:latest` (`debugpy` + `lldb-dap`)
+- **GHCR OCI image:** `ghcr.io/david-engelmann/glasspane-mcp:latest` (`debugpy` + `lldb-dap` + `nodejs`)
 - **Official MCP Registry:** `io.github.david-engelmann/glasspane`
 - **Glama:** [glama.ai/mcp/servers/david-engelmann/glasspane](https://glama.ai/mcp/servers/david-engelmann/glasspane)
 - **Plugin manifests:** `plugin.json`, `.claude-plugin/`, `.cursor-plugin/`, `.codex-plugin/`, `gemini-extension.json`, and self-contained `plugin/` bundle (HOL Guard `A` / `100/100`, Sigstore-attested)
@@ -200,16 +202,17 @@ args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
 | Tool | DAP request | Purpose | Safety |
 |---|---|---|---|
 | `debug_launch(program?, args?, cwd?, env?, adapter="auto", stop_on_entry?, module?, python_executable?, breakpoints?, exception_filters?, wait_for_stop?, timeout_seconds?, include_snapshot?)` | `launch` (+ pre-config BPs) | Launch a program or Python `module` with adapter/venv auto-detection and optional zero-race compound stop + snapshot | Destructive; scoped by `--allowed-root` |
-| `debug_set_breakpoint(file, line, condition?, hit_condition?)` | `setBreakpoints` | Place or update a line breakpoint (optional condition / hit count) | Destructive when `condition` or `hit_condition` is set |
+| `debug_attach(adapter="debugpy", host="127.0.0.1", port?, pid?, cwd?, breakpoints?, exception_filters?, wait_for_stop?, timeout_seconds?, include_snapshot?)` | `attach` | Attach to a listening DAP server (`debugpy`/`delve` `port`) or local PID (`lldb-dap`/`delve`) | Destructive; loopback-only unless `--allow-remote-attach` |
+| `debug_set_breakpoint(file, line, condition?, hit_condition?, log_message?)` | `setBreakpoints` | Place or update a breakpoint or non-breaking logpoint (`log_message`) | Destructive when `condition`, `hit_condition`, or `log_message` is set |
 | `debug_set_exception_breakpoints(filters)` | `setExceptionBreakpoints` | Break on exceptions (e.g. `["uncaught"]`, `["raised"]`) | Stateful |
 | `debug_exception_info(thread_id?)` | `exceptionInfo` | Structured exception details when paused on an exception | Read-only |
-| `debug_remove_breakpoint(file, line)` | `setBreakpoints` | Remove a breakpoint at `(file, line)` (preserves sibling conditions/hit counts) | Stateful |
+| `debug_remove_breakpoint(file, line)` | `setBreakpoints` | Remove a breakpoint at `(file, line)` (preserves sibling conditions/hit counts/logpoints) | Stateful |
 | `debug_clear_breakpoints(file?)` | `setBreakpoints` | Clear breakpoints in one file or all files | Stateful |
 | `debug_list_breakpoints()` | (cached) | List all breakpoints grouped by file | Read-only |
 | `debug_wait_for_stop(timeout_seconds?, include_snapshot?)` | (event wait) | Block until paused or terminated; optionally attach snapshot | Stateful |
 | `debug_continue(wait?, timeout_seconds?, include_snapshot?)` | `continue` | Resume execution (1-call wait/snapshot opt-in) | Stateful |
 | `debug_step_over(wait?, timeout_seconds?, include_snapshot?)` / `debug_step_in(...)` / `debug_step_out(...)` | `next`/`stepIn`/`stepOut` | Single-step execution (1-call wait/snapshot opt-in) | Stateful |
-| `debug_inspect(frame_index?, context_lines?, max_locals?, include_subtle_frames?, include_output_tail?)` | `stackTrace`+`scopes`+`variables` | Side-effect-free stop snapshot: source snippet, filtered frames, locals, exception, output tails | Read-only; source guarded by `--allowed-root` |
+| `debug_inspect(frame_index?, context_lines?, max_locals?, include_subtle_frames?, include_output_tail?)` | `stackTrace`+`scopes`+`variables` | Side-effect-free snapshot: source snippet, filtered frames, merged locals + `changed_locals`/`added_locals` diff, exception, output tails | Read-only; source guarded by `--allowed-root` |
 | `debug_get_output(stream="both", tail_lines=100)` | (buffer read) | Tail captured stdout/stderr + truncation flags (works after exit) | Read-only |
 | `debug_pause(thread_id?)` | `pause` | Interrupt running execution (auto-discovers thread ID) | Stateful |
 | `debug_evaluate(expression, frame_id?, context?)` | `evaluate` | Evaluate an expression in scope (`context="watch"` default) | Destructive; can have side effects |
@@ -217,7 +220,13 @@ args = ["-m", "glasspane.server", "--allowed-root", "/path/to/repo"]
 | `debug_scopes(frame_id)` | `scopes` | Locals/globals/closure scopes for a frame | Read-only |
 | `debug_variables(variables_reference)` | `variables` | Expand a scope or compound variable | Read-only |
 | `debug_threads()` | `threads` | List running threads | Read-only |
-| `debug_terminate()` | `disconnect` | Disconnect, terminate process group, and clean up temp binaries | Destructive |
+| `debug_terminate(terminate_debuggee?)` | `disconnect` | Terminate launched process groups; detach attached ones by default | Destructive |
+
+### Prompts
+
+- `debug_failing_test(test_target, failure_hint?)` — zero-edit failing test triage workflow
+- `diagnose_exception(program, args?)` — catch uncaught exceptions at origin frame
+- `trace_without_editing(program, file, line, expression)` — trace runtime state with a non-breaking logpoint
 
 ### Resources
 
