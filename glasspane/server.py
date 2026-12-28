@@ -28,7 +28,12 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from .adapters import SUPPORTED_ADAPTERS, create_adapter, list_adapter_status
+from .adapters import (
+    SUPPORTED_ADAPTERS,
+    create_adapter,
+    infer_adapter,
+    list_adapter_status,
+)
 from .security import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_REQUEST_TIMEOUT,
@@ -118,28 +123,51 @@ _TERMINATE_TOOL = ToolAnnotations(
 
 @mcp.tool(annotations=_EXECUTE_TOOL)
 async def debug_launch(
-    program: str,
+    program: str | None = None,
     args: list[str] | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
-    adapter: str = "debugpy",
+    adapter: str = "auto",
     stop_on_entry: bool = False,
+    module: str | None = None,
+    python_executable: str | None = None,
+    breakpoints: list[dict[str, Any]] | None = None,
+    exception_filters: list[str] | None = None,
+    wait_for_stop: bool = False,
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
 ) -> dict:
-    """Launch a local program under a DAP debugger (executes target code).
+    """Launch a local program or Python module under a DAP debugger (executes target code).
+
+    Compound zero-race startup: pass `breakpoints` and/or `exception_filters` to
+    register them after DAP `initialized` and before `configurationDone`, plus
+    `wait_for_stop=True` and `include_snapshot=True` to launch, hit the first
+    breakpoint, and receive source + locals + stack in a single tool call.
 
     Safety: spawns a local subprocess in its own process group. If glasspane is
-    configured with `--allowed-root` (or `GLASSPANE_ALLOWED_ROOTS`), `program`
-    and `cwd` must resolve inside an allowed root. Pass `stop_on_entry=True` to
-    pause before line 1 so breakpoints can be set with zero race condition.
+    configured with `--allowed-root` (or `GLASSPANE_ALLOWED_ROOTS`), target paths
+    and `cwd` must resolve inside an allowed root. For Python (`debugpy`), a
+    project virtualenv (`.venv`/`venv` under `cwd`, or `$VIRTUAL_ENV`) is
+    auto-detected unless `python_executable` is specified.
 
     Args:
-        program: path to a script (`debugpy`), debug binary (`lldb-dap`), or
-            Go source/binary (`delve`).
+        program: path to a script (`debugpy`), native debug binary (`lldb-dap`),
+            or Go source/`_test.go`/binary (`delve`). Mutually exclusive with `module`.
         args: extra command-line arguments passed to the debuggee.
-        cwd: working directory; defaults to the program's parent directory.
+        cwd: working directory; defaults to the program's parent directory (or
+            current directory for `module`).
         env: extra environment variables merged on top of the inherited env.
-        adapter: DAP adapter to use (`debugpy`, `lldb-dap`, or `delve`).
+        adapter: `auto` (infer from extension/header/`module`), `debugpy`,
+            `lldb-dap`, or `delve`.
         stop_on_entry: pause at entry before running user code.
+        module: dotted Python module name (e.g. `"pytest"`) for `debugpy`.
+        python_executable: explicit target Python interpreter for `debugpy`.
+        breakpoints: initial breakpoints registered before `configurationDone`,
+            each `{"file": ..., "line": ..., "condition"?: ..., "hit_condition"?: ...}`.
+        exception_filters: initial DAP exception filters (e.g. `["uncaught"]`).
+        wait_for_stop: wait for the first stop event before returning.
+        timeout_seconds: timeout for `wait_for_stop`.
+        include_snapshot: when stopping, include a side-effect-free `debug_inspect` snapshot.
     """
     global _session
     async with _state_lock:
@@ -148,14 +176,24 @@ async def debug_launch(
             _session = None
             await previous.close()
         try:
-            adapter_impl = create_adapter(adapter)
+            resolved_adapter = (
+                infer_adapter(program, module) if adapter.strip().lower() == "auto" else adapter
+            )
+            adapter_impl = create_adapter(resolved_adapter)
             session = DebugSession(adapter=adapter_impl, policy=_policy)
             result = await session.start(
                 program,
                 args=args,
                 cwd=cwd,
                 env=env,
+                module=module,
+                python_executable=python_executable,
                 stop_on_entry=stop_on_entry,
+                breakpoints=breakpoints,
+                exception_filters=exception_filters,
+                wait_for_stop=wait_for_stop,
+                wait_timeout_seconds=timeout_seconds,
+                include_snapshot=include_snapshot,
             )
             _session = session
             return result
@@ -164,15 +202,41 @@ async def debug_launch(
 
 
 @mcp.tool(annotations=_EXECUTE_TOOL)
-async def debug_set_breakpoint(file: str, line: int, condition: str | None = None) -> dict:
+async def debug_set_breakpoint(
+    file: str,
+    line: int,
+    condition: str | None = None,
+    hit_condition: str | None = None,
+) -> dict:
     """Place or update a breakpoint at `(file, line)`.
 
-    Warning: `condition` is evaluated inside the running debuggee whenever the
-    line is reached and can execute arbitrary code or mutate program state.
+    Warning: `condition` and `hit_condition` are evaluated inside the running
+    debuggee whenever the line is reached and can execute arbitrary code or
+    mutate program state.
     """
     try:
         session = await _require_session()
-        return await session.set_breakpoint(file, line, condition)
+        return await session.set_breakpoint(file, line, condition, hit_condition)
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_STATEFUL_DEBUG)
+async def debug_set_exception_breakpoints(filters: list[str]) -> dict:
+    """Configure DAP exception breakpoint filters (e.g. `["uncaught"]` or `["raised"]`)."""
+    try:
+        session = await _require_session()
+        return await session.set_exception_breakpoints(filters)
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
+async def debug_exception_info(thread_id: int | None = None) -> dict:
+    """Fetch structured exception details when paused on an exception."""
+    try:
+        session = await _require_session()
+        return await session.exception_info(thread_id)
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
@@ -208,51 +272,143 @@ async def debug_list_breakpoints() -> dict:
 
 
 @mcp.tool(annotations=_STATEFUL_DEBUG)
-async def debug_wait_for_stop(timeout_seconds: float | None = None) -> dict:
+async def debug_wait_for_stop(
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
+) -> dict:
     """Wait until the debuggee pauses (breakpoint, step, exception) or terminates."""
     try:
         session = await _require_session()
-        return await session.wait_for_stop(timeout_seconds)
+        return await session.wait_for_stop(timeout_seconds, include_snapshot=include_snapshot)
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
 
 @mcp.tool(annotations=_STATEFUL_DEBUG)
-async def debug_continue() -> dict:
-    """Resume execution until the next breakpoint, exception, or program exit."""
+async def debug_continue(
+    wait: bool = False,
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
+) -> dict:
+    """Resume execution until the next breakpoint, exception, or program exit.
+
+    Set `wait=True` (and optionally `include_snapshot=True`) to wait for the
+    next stop and inspect in one tool call.
+    """
     try:
         session = await _require_session()
-        return await session.cont()
+        return await session.cont(
+            wait=wait,
+            timeout_seconds=timeout_seconds,
+            include_snapshot=include_snapshot,
+        )
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
 
 @mcp.tool(annotations=_STATEFUL_DEBUG)
-async def debug_step_over() -> dict:
-    """Execute the next source line, stepping over function calls."""
+async def debug_step_over(
+    wait: bool = False,
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
+) -> dict:
+    """Execute the next source line, stepping over function calls.
+
+    Set `wait=True` (and optionally `include_snapshot=True`) to pause and
+    receive the updated source/locals snapshot in one tool call.
+    """
     try:
         session = await _require_session()
-        return await session.step_over()
+        return await session.step_over(
+            wait=wait,
+            timeout_seconds=timeout_seconds,
+            include_snapshot=include_snapshot,
+        )
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
 
 @mcp.tool(annotations=_STATEFUL_DEBUG)
-async def debug_step_in() -> dict:
-    """Step into the next function call on the current line."""
+async def debug_step_in(
+    wait: bool = False,
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
+) -> dict:
+    """Step into the next function call on the current line.
+
+    Set `wait=True` (and optionally `include_snapshot=True`) to pause and
+    receive the updated source/locals snapshot in one tool call.
+    """
     try:
         session = await _require_session()
-        return await session.step_in()
+        return await session.step_in(
+            wait=wait,
+            timeout_seconds=timeout_seconds,
+            include_snapshot=include_snapshot,
+        )
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
 
 @mcp.tool(annotations=_STATEFUL_DEBUG)
-async def debug_step_out() -> dict:
-    """Run until the current function returns, then pause in the caller."""
+async def debug_step_out(
+    wait: bool = False,
+    timeout_seconds: float | None = None,
+    include_snapshot: bool = False,
+) -> dict:
+    """Run until the current function returns, then pause in the caller.
+
+    Set `wait=True` (and optionally `include_snapshot=True`) to pause and
+    receive the updated source/locals snapshot in one tool call.
+    """
     try:
         session = await _require_session()
-        return await session.step_out()
+        return await session.step_out(
+            wait=wait,
+            timeout_seconds=timeout_seconds,
+            include_snapshot=include_snapshot,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
+async def debug_inspect(
+    frame_index: int = 0,
+    context_lines: int = 5,
+    max_locals: int = 40,
+    include_subtle_frames: bool = False,
+    include_output_tail: int = 20,
+) -> dict:
+    """Capture a pure, side-effect-free snapshot of the paused state.
+
+    Returns stop metadata, filtered stack frames, source snippet (strictly
+    enforcing `--allowed-root`), bounded locals via `scopes`+`variables` (zero
+    `evaluate` calls), exception info when stopped on an exception, and output tails.
+    """
+    try:
+        session = await _require_session()
+        return await session.inspect(
+            frame_index=frame_index,
+            context_lines=context_lines,
+            max_locals=max_locals,
+            include_subtle_frames=include_subtle_frames,
+            include_output_tail=include_output_tail,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _format_error(exc)
+
+
+@mcp.tool(annotations=_READ_ONLY_LOCAL)
+async def debug_get_output(stream: str = "both", tail_lines: int = 100) -> dict:
+    """Read captured stdout/stderr tail lines and truncation flags.
+
+    Works both while the session is running/paused and after termination.
+    """
+    try:
+        if _session is None:
+            raise NoActiveSessionError("No active debug session. Call `debug_launch` first.")
+        return await _session.get_output(stream=stream, tail_lines=tail_lines)
     except Exception as exc:  # noqa: BLE001
         return _format_error(exc)
 
@@ -359,6 +515,8 @@ async def resource_session_state() -> str:
             "state": _session.state,
             "adapter": _session.adapter.adapter_id,
             "program": _session.program,
+            "module": _session.module,
+            "python": _session.target_python,
             "cwd": _session.cwd,
             "stopped": (
                 {

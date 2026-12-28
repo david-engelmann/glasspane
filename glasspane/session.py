@@ -19,7 +19,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
+import stat
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .adapters import (
@@ -32,14 +35,20 @@ from .dap_client import DAPClient, DAPTimeoutError
 from .security import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_REQUEST_TIMEOUT,
+    MAX_SOURCE_SNIPPET_FILE_BYTES,
     BoundedOutputBuffer,
     LaunchPolicy,
     SecurityError,
+    is_path_within_allowed_roots,
     validate_args,
+    validate_breakpoint_specs,
+    validate_condition,
     validate_env,
     validate_evaluate_request,
+    validate_exception_filters,
+    validate_launch_target,
     validate_line,
-    validate_program_and_cwd,
+    validate_python_executable,
     validate_source_file,
     validate_timeout,
 )
@@ -52,8 +61,24 @@ SESSION_STATE_RUNNING = "running"
 SESSION_STATE_PAUSED = "paused"
 SESSION_STATE_TERMINATED = "terminated"
 
-_HANDSHAKE_TIMEOUT = 10.0
+_HANDSHAKE_TIMEOUT = 15.0
 _DISCONNECT_TIMEOUT = 5.0
+_VALID_OUTPUT_STREAMS = ("stdout", "stderr", "both")
+
+
+def _validate_bounded_int(value: int, field_name: str, *, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SecurityError(f"{field_name} must be an integer")
+    if value < minimum or value > maximum:
+        raise SecurityError(f"{field_name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _tail_lines(text: str, n: int) -> tuple[str, int]:
+    if not text:
+        return "", 0
+    lines = text.splitlines()
+    return "\n".join(lines[-n:]), len(lines)
 
 
 @dataclass
@@ -107,18 +132,25 @@ class DebugSession:
         self._proc_stderr_buffer: BoundedOutputBuffer | None = None
         self._launch_arguments: dict | None = None
         self._launch_task: asyncio.Task[Any] | None = None
+        self._launch_error: BaseException | None = None
+        self._cleanup_paths: list[Path] = []
+        self._capabilities: dict[str, Any] = {}
 
         self.program: str | None = None
+        self.module: str | None = None
+        self.target_python: str | None = None
         self.cwd: str | None = None
         self.state: str = SESSION_STATE_INITIALIZING
         self.stopped: StoppedInfo | None = None
         self.disconnect_reason: str | None = None
         self.breakpoints: dict[str, list[dict]] = {}  # canonical path -> breakpoints
+        self.exception_filters: list[str] = []
         self._stdout_buffer = BoundedOutputBuffer(max_bytes=self.policy.max_output_bytes)
         self._stderr_buffer = BoundedOutputBuffer(max_bytes=self.policy.max_output_bytes)
         self.exit_code: int | None = None
 
         self._initialized_event = asyncio.Event()
+        self._launch_failed_event = asyncio.Event()
         self._stopped_event = asyncio.Event()
         self._terminated_event = asyncio.Event()
         self._close_lock = asyncio.Lock()
@@ -169,32 +201,66 @@ class DebugSession:
 
     async def start(
         self,
-        program: str,
+        program: str | None = None,
         args: list[str] | None = None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         *,
+        module: str | None = None,
+        python_executable: str | None = None,
         stop_on_entry: bool = False,
+        breakpoints: list[dict[str, Any]] | None = None,
+        exception_filters: list[str] | None = None,
+        wait_for_stop: bool = False,
+        wait_timeout_seconds: float | None = None,
+        include_snapshot: bool = False,
     ) -> dict:
-        resolved_program, resolved_cwd = validate_program_and_cwd(program, cwd, self.policy)
+        resolved_program, clean_module, resolved_cwd = validate_launch_target(
+            program, module, cwd, self.policy
+        )
         clean_args = validate_args(args)
         clean_env = validate_env(env)
-        self.program = str(resolved_program)
+        clean_python = (
+            validate_python_executable(python_executable) if python_executable is not None else None
+        )
+        clean_breakpoints = validate_breakpoint_specs(breakpoints, self.policy)
+        clean_exception_filters = (
+            validate_exception_filters(exception_filters) if exception_filters is not None else None
+        )
+        if wait_timeout_seconds is not None:
+            validate_timeout(wait_timeout_seconds, field_name="wait_timeout_seconds")
+
+        self.program = str(resolved_program) if resolved_program is not None else None
+        self.module = clean_module
         self.cwd = str(resolved_cwd)
+        self._launch_error = None
+        self._launch_failed_event.clear()
+
+        launch_kwargs: dict[str, Any] = {
+            "args": clean_args,
+            "cwd": str(resolved_cwd),
+            "env": clean_env,
+            "stop_on_entry": stop_on_entry,
+            "max_output_bytes": self.policy.max_output_bytes,
+        }
+        if clean_module is not None:
+            launch_kwargs["module"] = clean_module
+        if clean_python is not None:
+            launch_kwargs["python_executable"] = clean_python
 
         adapter_session = await self.adapter.launch(
-            str(resolved_program),
-            args=clean_args,
-            cwd=str(resolved_cwd),
-            env=clean_env,
-            stop_on_entry=stop_on_entry,
-            max_output_bytes=self.policy.max_output_bytes,
+            str(resolved_program) if resolved_program is not None else None,
+            **launch_kwargs,
         )
         self._process = adapter_session.process
         self._drain_tasks = list(adapter_session.drain_tasks)
+        self._cleanup_paths = list(adapter_session.cleanup_paths)
         self._proc_stdout_buffer = adapter_session.stdout_buffer
         self._proc_stderr_buffer = adapter_session.stderr_buffer
         self._launch_arguments = adapter_session.launch_arguments
+        launch_python = adapter_session.launch_arguments.get("python")
+        if isinstance(launch_python, str):
+            self.target_python = launch_python
         request_kind = str(adapter_session.launch_arguments.get("request", "launch"))
 
         self.client = DAPClient(
@@ -224,13 +290,16 @@ class DebugSession:
                 },
                 timeout=handshake_timeout,
             )
+            self._capabilities = dict(capabilities) if isinstance(capabilities, dict) else {}
 
-            # DAP handshake ordering (required by debugpy and lldb-dap):
-            #   1. Send `launch`/`attach` without awaiting yet — adapters hold the
-            #      response until after `configurationDone`.
-            #   2. Wait for the `initialized` event (or early disconnect).
-            #   3. Send `configurationDone` so the debuggee begins running (or
-            #      pauses at entry if `stop_on_entry=True`).
+            # DAP handshake ordering (required by debugpy, lldb-dap, and delve):
+            #   1. Send `launch`/`attach` without awaiting yet — debugpy holds the
+            #      response until after `configurationDone`, while delve resolves
+            #      it early before emitting `initialized`.
+            #   2. Wait for `initialized` (or early launch *error* / disconnect).
+            #   3. Register initial breakpoints & exception filters before
+            #      `configurationDone` for zero-race startup.
+            #   4. Send `configurationDone` so execution begins (or stops at entry).
             self._launch_task = asyncio.create_task(
                 self.client.request(
                     request_kind,
@@ -241,21 +310,59 @@ class DebugSession:
             )
             self._launch_task.add_done_callback(self._consume_launch_task_result)
 
+            init_wait = asyncio.create_task(self._initialized_event.wait(), name="wait-init")
+            fail_wait = asyncio.create_task(
+                self._launch_failed_event.wait(), name="wait-launch-fail"
+            )
             try:
-                await asyncio.wait_for(self._initialized_event.wait(), timeout=handshake_timeout)
-            except asyncio.TimeoutError as exc:
-                stderr_tail = self._stderr_tail()
-                suffix = f" ({stderr_tail})" if stderr_tail else ""
-                raise RuntimeError(
-                    f"DAP adapter did not emit `initialized` within "
-                    f"{handshake_timeout:.1f}s — handshake failed{suffix}"
-                ) from exc
+                done, pending = await asyncio.wait(
+                    {init_wait, fail_wait},
+                    timeout=handshake_timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+            except BaseException:
+                init_wait.cancel()
+                fail_wait.cancel()
+                await asyncio.gather(init_wait, fail_wait, return_exceptions=True)
+                raise
 
             if self.state == SESSION_STATE_TERMINATED or self.client.closed:
                 stderr_tail = self._stderr_tail()
                 detail = self.disconnect_reason or "adapter exited during handshake"
                 suffix = f" ({stderr_tail})" if stderr_tail else ""
                 raise RuntimeError(f"DAP session failed during handshake: {detail}{suffix}")
+
+            self._raise_if_launch_failed()
+
+            if not done:
+                stderr_tail = self._stderr_tail()
+                suffix = f" ({stderr_tail})" if stderr_tail else ""
+                raise RuntimeError(
+                    f"DAP adapter did not emit `initialized` within "
+                    f"{handshake_timeout:.1f}s — handshake failed{suffix}"
+                )
+
+            initial_bp_results: dict[str, list[dict[str, Any]]] = {}
+            if clean_breakpoints:
+                grouped: dict[str, dict[int, dict[str, Any]]] = {}
+                for bp in clean_breakpoints:
+                    by_line = grouped.setdefault(bp["file"], {})
+                    spec: dict[str, Any] = {"line": bp["line"]}
+                    if bp["condition"] is not None:
+                        spec["condition"] = bp["condition"]
+                    if bp["hit_condition"] is not None:
+                        spec["hitCondition"] = bp["hit_condition"]
+                    by_line[bp["line"]] = spec
+                for resolved_file, by_line in grouped.items():
+                    ordered = [by_line[ln] for ln in sorted(by_line)]
+                    synced = await self._sync_breakpoints(resolved_file, ordered)
+                    initial_bp_results[resolved_file] = synced["breakpoints"]
+
+            if clean_exception_filters is not None:
+                await self.set_exception_breakpoints(clean_exception_filters)
 
             await self.client.request("configurationDone", timeout=handshake_timeout)
             # Do not overwrite PAUSED/TERMINATED if stop_on_entry or fast exit fired early.
@@ -266,10 +373,33 @@ class DebugSession:
                 "adapter": adapter_session.adapter_id or self.adapter.adapter_id,
                 "program": self.program,
                 "cwd": self.cwd,
-                "adapter_capabilities": capabilities or {},
+                "adapter_capabilities": dict(self._capabilities),
             }
+            if self.module is not None:
+                result["module"] = self.module
+            if self.target_python is not None:
+                result["python"] = self.target_python
+            if clean_breakpoints:
+                result["breakpoints"] = initial_bp_results
+            if clean_exception_filters is not None:
+                result["exception_filters"] = list(self.exception_filters)
             if self.stopped is not None:
                 result["stopped"] = self._stopped_dict()
+
+            if wait_for_stop or include_snapshot:
+                stop_info = await self.wait_for_stop(
+                    timeout_seconds=wait_timeout_seconds,
+                    include_snapshot=include_snapshot,
+                )
+                result["status"] = stop_info["status"]
+                if "stopped" in stop_info:
+                    result["stopped"] = stop_info["stopped"]
+                if "exit_code" in stop_info:
+                    result["exit_code"] = stop_info["exit_code"]
+                if "disconnect_reason" in stop_info:
+                    result["disconnect_reason"] = stop_info["disconnect_reason"]
+                if "snapshot" in stop_info:
+                    result["snapshot"] = stop_info["snapshot"]
             return result
         except BaseException:
             await self.close()
@@ -315,15 +445,28 @@ class DebugSession:
 
             await cancel_tasks(self._drain_tasks)
 
+            for path in self._cleanup_paths:
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
+            self._cleanup_paths.clear()
+
     # ---------------------------------------------------------------- tools
 
-    async def wait_for_stop(self, timeout_seconds: float | None = None) -> dict:
+    async def wait_for_stop(
+        self,
+        timeout_seconds: float | None = None,
+        *,
+        include_snapshot: bool = False,
+    ) -> dict:
         """Wait until the session pauses (breakpoint/step/entry) or terminates."""
         timeout = validate_timeout(
             self.policy.request_timeout if timeout_seconds is None else timeout_seconds
         )
         if self.state == SESSION_STATE_PAUSED and self.stopped is not None:
-            return {"status": self.state, "stopped": self._stopped_dict()}
+            result: dict[str, Any] = {"status": self.state, "stopped": self._stopped_dict()}
+            if include_snapshot:
+                result["snapshot"] = await self.inspect()
+            return result
         if self.state == SESSION_STATE_TERMINATED:
             return {
                 "status": self.state,
@@ -356,21 +499,28 @@ class DebugSession:
             )
 
         if self.state == SESSION_STATE_PAUSED and self.stopped is not None:
-            return {"status": self.state, "stopped": self._stopped_dict()}
+            result = {"status": self.state, "stopped": self._stopped_dict()}
+            if include_snapshot:
+                result["snapshot"] = await self.inspect()
+            return result
         return {
             "status": self.state,
             "exit_code": self.exit_code,
             "disconnect_reason": self.disconnect_reason,
         }
 
-    async def set_breakpoint(self, file: str, line: int, condition: str | None = None) -> dict:
+    async def set_breakpoint(
+        self,
+        file: str,
+        line: int,
+        condition: str | None = None,
+        hit_condition: str | None = None,
+    ) -> dict:
         self._require_active()
         resolved_file = str(validate_source_file(file, self.policy))
         clean_line = validate_line(line)
-        if condition is not None:
-            if not isinstance(condition, str) or "\x00" in condition:
-                raise SecurityError("condition must be a string without null bytes")
-            condition = condition.strip() or None
+        clean_condition = validate_condition(condition, "condition")
+        clean_hit_condition = validate_condition(hit_condition, "hit_condition")
 
         existing = self.breakpoints.get(resolved_file, [])
         specs_by_line: dict[int, dict[str, Any]] = {}
@@ -378,11 +528,15 @@ class DebugSession:
             spec: dict[str, Any] = {"line": bp["line"]}
             if bp.get("condition"):
                 spec["condition"] = bp["condition"]
+            if bp.get("hit_condition"):
+                spec["hitCondition"] = bp["hit_condition"]
             specs_by_line[bp["line"]] = spec
 
         new_spec: dict[str, Any] = {"line": clean_line}
-        if condition:
-            new_spec["condition"] = condition
+        if clean_condition:
+            new_spec["condition"] = clean_condition
+        if clean_hit_condition:
+            new_spec["hitCondition"] = clean_hit_condition
         specs_by_line[clean_line] = new_spec
 
         breakpoints_to_set = [specs_by_line[ln] for ln in sorted(specs_by_line)]
@@ -393,15 +547,39 @@ class DebugSession:
         resolved_file = str(validate_source_file(file, self.policy))
         clean_line = validate_line(line)
         existing = self.breakpoints.get(resolved_file, [])
-        remaining = [
-            {
-                "line": bp["line"],
-                **({"condition": bp["condition"]} if bp.get("condition") else {}),
-            }
-            for bp in existing
-            if bp["line"] != clean_line
-        ]
+        remaining: list[dict[str, Any]] = []
+        for bp in existing:
+            if bp["line"] == clean_line:
+                continue
+            spec: dict[str, Any] = {"line": bp["line"]}
+            if bp.get("condition"):
+                spec["condition"] = bp["condition"]
+            if bp.get("hit_condition"):
+                spec["hitCondition"] = bp["hit_condition"]
+            remaining.append(spec)
         return await self._sync_breakpoints(resolved_file, remaining)
+
+    async def set_exception_breakpoints(self, filters: list[str]) -> dict:
+        self._require_active()
+        clean_filters = validate_exception_filters(filters)
+        body = await self.client.request(  # type: ignore[union-attr]
+            "setExceptionBreakpoints",
+            {"filters": clean_filters},
+        )
+        self.exception_filters = list(clean_filters)
+        return {
+            "filters": list(clean_filters),
+            "breakpoints": (body or {}).get("breakpoints", []),
+        }
+
+    async def exception_info(self, thread_id: int | None = None) -> dict:
+        self._require_paused()
+        tid = thread_id if thread_id is not None else self._stopped_thread_id()
+        body = await self.client.request(  # type: ignore[union-attr]
+            "exceptionInfo",
+            {"threadId": tid},
+        )
+        return body or {}
 
     async def clear_breakpoints(self, file: str | None = None) -> dict:
         self._require_active()
@@ -416,17 +594,220 @@ class DebugSession:
     async def list_breakpoints(self) -> dict:
         return {"breakpoints": dict(self.breakpoints)}
 
-    async def cont(self) -> dict:
-        return await self._issue_run_command("continue")
+    async def cont(
+        self,
+        *,
+        wait: bool = False,
+        timeout_seconds: float | None = None,
+        include_snapshot: bool = False,
+    ) -> dict:
+        res = await self._issue_run_command("continue")
+        if wait or include_snapshot:
+            return await self.wait_for_stop(
+                timeout_seconds=timeout_seconds,
+                include_snapshot=include_snapshot,
+            )
+        return res
 
-    async def step_over(self) -> dict:
-        return await self._issue_run_command("next")
+    async def step_over(
+        self,
+        *,
+        wait: bool = False,
+        timeout_seconds: float | None = None,
+        include_snapshot: bool = False,
+    ) -> dict:
+        res = await self._issue_run_command("next")
+        if wait or include_snapshot:
+            return await self.wait_for_stop(
+                timeout_seconds=timeout_seconds,
+                include_snapshot=include_snapshot,
+            )
+        return res
 
-    async def step_in(self) -> dict:
-        return await self._issue_run_command("stepIn")
+    async def step_in(
+        self,
+        *,
+        wait: bool = False,
+        timeout_seconds: float | None = None,
+        include_snapshot: bool = False,
+    ) -> dict:
+        res = await self._issue_run_command("stepIn")
+        if wait or include_snapshot:
+            return await self.wait_for_stop(
+                timeout_seconds=timeout_seconds,
+                include_snapshot=include_snapshot,
+            )
+        return res
 
-    async def step_out(self) -> dict:
-        return await self._issue_run_command("stepOut")
+    async def step_out(
+        self,
+        *,
+        wait: bool = False,
+        timeout_seconds: float | None = None,
+        include_snapshot: bool = False,
+    ) -> dict:
+        res = await self._issue_run_command("stepOut")
+        if wait or include_snapshot:
+            return await self.wait_for_stop(
+                timeout_seconds=timeout_seconds,
+                include_snapshot=include_snapshot,
+            )
+        return res
+
+    async def get_output(self, stream: str = "both", tail_lines: int = 100) -> dict:
+        if stream not in _VALID_OUTPUT_STREAMS:
+            allowed = ", ".join(_VALID_OUTPUT_STREAMS)
+            raise SecurityError(f"stream must be one of: {allowed}")
+        clean_tail = _validate_bounded_int(tail_lines, "tail_lines", minimum=1, maximum=10_000)
+
+        stdout_tail, stdout_total = _tail_lines(self.stdout_text, clean_tail)
+        stderr_tail, stderr_total = _tail_lines(self.stderr_text, clean_tail)
+        result: dict[str, Any] = {
+            "stream": stream,
+            "stdout_truncated": self.stdout_truncated,
+            "stderr_truncated": self.stderr_truncated,
+            "stdout_total_lines": stdout_total,
+            "stderr_total_lines": stderr_total,
+        }
+        if stream in {"stdout", "both"}:
+            result["stdout"] = stdout_tail
+        if stream in {"stderr", "both"}:
+            result["stderr"] = stderr_tail
+        return result
+
+    async def inspect(
+        self,
+        frame_index: int = 0,
+        context_lines: int = 5,
+        max_locals: int = 40,
+        include_subtle_frames: bool = False,
+        include_output_tail: int = 20,
+    ) -> dict:
+        """Capture a side-effect-free inspection snapshot at the paused location."""
+        self._require_paused()
+        clean_frame_index = _validate_bounded_int(
+            frame_index, "frame_index", minimum=0, maximum=1000
+        )
+        clean_context = _validate_bounded_int(context_lines, "context_lines", minimum=0, maximum=50)
+        clean_max_locals = _validate_bounded_int(max_locals, "max_locals", minimum=0, maximum=200)
+        clean_output_tail = _validate_bounded_int(
+            include_output_tail, "include_output_tail", minimum=0, maximum=500
+        )
+
+        stack = await self.stack_trace()
+        raw_frames = stack.get("stackFrames", []) or []
+        if include_subtle_frames:
+            display_frames = list(raw_frames)
+        else:
+            filtered = [f for f in raw_frames if f.get("presentationHint") != "subtle"]
+            display_frames = filtered if filtered else list(raw_frames)
+
+        if not display_frames:
+            raise RuntimeError("No stack frames available at paused location")
+        if clean_frame_index >= len(display_frames):
+            raise ValueError(
+                f"frame_index {clean_frame_index} out of range (0..{len(display_frames) - 1})"
+            )
+
+        selected = display_frames[clean_frame_index]
+        selected_source = selected.get("source") or {}
+        selected_file = selected_source.get("path")
+        selected_line = selected.get("line")
+        selected_frame_id = selected.get("id")
+
+        compact_frames = [
+            {
+                "index": idx,
+                "id": frame.get("id"),
+                "name": frame.get("name"),
+                "file": (frame.get("source") or {}).get("path"),
+                "line": frame.get("line"),
+                "subtle": frame.get("presentationHint") == "subtle",
+            }
+            for idx, frame in enumerate(display_frames[:15])
+        ]
+
+        source_snippet, source_lines, source_note = self._read_source_snippet(
+            selected_file, selected_line, clean_context
+        )
+
+        locals_list: list[dict[str, Any]] = []
+        locals_truncated = False
+        if clean_max_locals > 0 and isinstance(selected_frame_id, int):
+            scopes_body = await self.scopes(selected_frame_id)
+            scope_entries = scopes_body.get("scopes", []) or []
+            preferred = next(
+                (
+                    s
+                    for s in scope_entries
+                    if isinstance(s.get("name"), str)
+                    and s["name"].strip().lower() in {"locals", "local"}
+                    and isinstance(s.get("variablesReference"), int)
+                    and s["variablesReference"] > 0
+                ),
+                None,
+            )
+            if preferred is None:
+                preferred = next(
+                    (
+                        s
+                        for s in scope_entries
+                        if not s.get("expensive")
+                        and isinstance(s.get("variablesReference"), int)
+                        and s["variablesReference"] > 0
+                    ),
+                    None,
+                )
+            if preferred is not None:
+                vars_body = await self.variables(preferred["variablesReference"])
+                raw_vars = vars_body.get("variables", []) or []
+                locals_truncated = len(raw_vars) > clean_max_locals
+                for var in raw_vars[:clean_max_locals]:
+                    locals_list.append(
+                        {
+                            "name": var.get("name"),
+                            "value": var.get("value"),
+                            "type": var.get("type"),
+                            "variables_reference": var.get("variablesReference", 0),
+                        }
+                    )
+
+        snapshot: dict[str, Any] = {
+            "stopped": self._stopped_dict(),
+            "location": {
+                "frame_id": selected_frame_id,
+                "function": selected.get("name"),
+                "file": selected_file,
+                "line": selected_line,
+                "column": selected.get("column"),
+            },
+            "source_snippet": source_snippet,
+            "source_lines": source_lines,
+            "frames": compact_frames,
+            "total_frames": len(raw_frames),
+            "locals": locals_list,
+            "locals_truncated": locals_truncated,
+        }
+        if source_note is not None:
+            snapshot["source_note"] = source_note
+
+        if (
+            self.stopped is not None
+            and self.stopped.reason == "exception"
+            and self._capabilities.get("supportsExceptionInfoRequest")
+        ):
+            with contextlib.suppress(Exception):
+                snapshot["exception"] = await self.exception_info()
+
+        if clean_output_tail > 0:
+            stdout_tail, _ = _tail_lines(self.stdout_text, clean_output_tail)
+            stderr_tail, _ = _tail_lines(self.stderr_text, clean_output_tail)
+            snapshot["stdout_tail"] = stdout_tail
+            snapshot["stderr_tail"] = stderr_tail
+            snapshot["stdout_truncated"] = self.stdout_truncated
+            snapshot["stderr_truncated"] = self.stderr_truncated
+
+        return snapshot
 
     async def pause(self, thread_id: int | None = None) -> dict:
         self._require_active()
@@ -509,6 +890,7 @@ class DebugSession:
                     "line": v.get("line", spec["line"]),
                     "requested_line": spec["line"],
                     "condition": spec.get("condition"),
+                    "hit_condition": spec.get("hitCondition"),
                     "verified": bool(v.get("verified", False)),
                     "id": v.get("id"),
                     "message": v.get("message"),
@@ -516,6 +898,49 @@ class DebugSession:
             )
         self.breakpoints[resolved_file] = merged
         return {"breakpoints": merged}
+
+    def _read_source_snippet(
+        self,
+        file_path: str | None,
+        line: int | None,
+        context_lines: int,
+    ) -> tuple[str | None, list[dict[str, Any]] | None, str | None]:
+        if not file_path or not isinstance(line, int) or line < 1:
+            return None, None, "no source location available"
+        try:
+            resolved = Path(file_path).resolve(strict=True)
+        except OSError:
+            return None, None, "source file not readable"
+        if not is_path_within_allowed_roots(resolved, self.policy):
+            return None, None, "source file is outside allowed roots"
+        try:
+            st = os.stat(resolved)
+        except OSError:
+            return None, None, "source file not readable"
+        if not stat.S_ISREG(st.st_mode):
+            return None, None, "source path is not a regular file"
+        if st.st_size > MAX_SOURCE_SNIPPET_FILE_BYTES:
+            return None, None, "source file exceeds snippet size limit"
+        try:
+            all_lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None, None, "source file not readable"
+
+        start = max(1, line - context_lines)
+        end = min(len(all_lines), line + context_lines)
+        if start > end:
+            return None, None, "line outside source file bounds"
+
+        width = len(str(end))
+        snippet_lines: list[str] = []
+        structured: list[dict[str, Any]] = []
+        for lineno in range(start, end + 1):
+            text = all_lines[lineno - 1]
+            is_current = lineno == line
+            marker = "→" if is_current else " "
+            snippet_lines.append(f"{marker} {lineno:>{width}} | {text}")
+            structured.append({"line": lineno, "text": text, "current": is_current})
+        return "\n".join(snippet_lines), structured, None
 
     def _stopped_dict(self) -> dict[str, Any] | None:
         if self.stopped is None:
@@ -533,12 +958,21 @@ class DebugSession:
             return text[-512:]
         return text
 
-    @staticmethod
-    def _consume_launch_task_result(task: asyncio.Task[Any]) -> None:
+    def _raise_if_launch_failed(self) -> None:
+        if self._launch_error is not None:
+            stderr_tail = self._stderr_tail()
+            suffix = f" ({stderr_tail})" if stderr_tail else ""
+            raise RuntimeError(
+                f"DAP launch failed: {self._launch_error}{suffix}"
+            ) from self._launch_error
+
+    def _consume_launch_task_result(self, task: asyncio.Task[Any]) -> None:
         if task.cancelled():
             return
         exc = task.exception()
         if exc is not None:
+            self._launch_error = exc
+            self._launch_failed_event.set()
             logger.debug("DAP launch/attach task ended with error: %s", exc)
 
     def _require_active(self) -> None:
