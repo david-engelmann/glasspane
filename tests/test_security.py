@@ -3,20 +3,33 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
-from glasspane.adapters import AdapterError, create_adapter
+from glasspane.adapters import (
+    AdapterError,
+    create_adapter,
+    detect_project_python,
+    infer_adapter,
+)
 from glasspane.security import (
     BoundedOutputBuffer,
     LaunchPolicy,
     SecurityError,
     validate_args,
+    validate_breakpoint_specs,
+    validate_condition,
     validate_env,
     validate_evaluate_request,
+    validate_exception_filters,
+    validate_launch_target,
     validate_line,
+    validate_module,
     validate_program_and_cwd,
+    validate_python_executable,
     validate_source_file,
     validate_timeout,
 )
@@ -141,3 +154,111 @@ def test_doctor_report_is_honest_about_planned_adapters():
     assert "lldb-dap:" in report
     assert "delve:" in report
     assert "planned (not implemented)" in report
+
+
+def test_validate_module_and_launch_target(tmp_path: Path):
+    assert validate_module("pytest") == "pytest"
+    assert validate_module("pkg.sub.mod") == "pkg.sub.mod"
+    for bad in ("", "   ", "-c", "a b", "pkg/mod", "pkg..mod", "bad\x00mod"):
+        with pytest.raises(SecurityError):
+            validate_module(bad)
+
+    script = tmp_path / "app.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    policy = LaunchPolicy(allowed_roots=(tmp_path,))
+
+    prog, mod, cwd = validate_launch_target(str(script), None, None, policy)
+    assert prog == script.resolve()
+    assert mod is None
+    assert cwd == tmp_path.resolve()
+
+    prog2, mod2, cwd2 = validate_launch_target(None, "pytest", str(tmp_path), policy)
+    assert prog2 is None
+    assert mod2 == "pytest"
+    assert cwd2 == tmp_path.resolve()
+
+    with pytest.raises(SecurityError, match="exactly one"):
+        validate_launch_target(None, None, None, policy)
+    with pytest.raises(SecurityError, match="exactly one"):
+        validate_launch_target(str(script), "pytest", None, policy)
+
+
+def test_validate_python_executable_preserves_venv_symlink(tmp_path: Path):
+    real_py = tmp_path / "base_python"
+    real_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    real_py.chmod(real_py.stat().st_mode | stat.S_IEXEC)
+
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    venv_py = venv_bin / "python"
+    venv_py.symlink_to(real_py)
+
+    validated = validate_python_executable(str(venv_py))
+    assert validated == os.path.abspath(str(venv_py))
+    assert ".venv/bin/python" in validated
+
+    detected = detect_project_python(tmp_path)
+    assert detected == os.path.abspath(str(venv_py))
+
+    with pytest.raises(SecurityError):
+        validate_python_executable(str(tmp_path / "missing_python"))
+    with pytest.raises(SecurityError, match="regular file"):
+        validate_python_executable(str(tmp_path))
+
+
+def test_validate_condition_breakpoints_and_exception_filters(tmp_path: Path):
+    assert validate_condition(None) is None
+    assert validate_condition("   ") is None
+    assert validate_condition("x > 3") == "x > 3"
+    with pytest.raises(SecurityError, match="null bytes"):
+        validate_condition("x\x00y")
+
+    policy = LaunchPolicy(allowed_roots=(tmp_path,))
+    ok = tmp_path / "a.py"
+    ok.write_text("x = 1\n", encoding="utf-8")
+    specs = validate_breakpoint_specs(
+        [{"file": str(ok), "line": 1, "condition": "x == 1", "hit_condition": "2"}],
+        policy,
+    )
+    assert specs == [
+        {
+            "file": str(ok.resolve()),
+            "line": 1,
+            "condition": "x == 1",
+            "hit_condition": "2",
+        }
+    ]
+    with pytest.raises(SecurityError, match="include 'file' and 'line'"):
+        validate_breakpoint_specs([{"file": str(ok)}], policy)
+
+    assert validate_exception_filters(["uncaught", "raised", "uncaught"]) == [
+        "uncaught",
+        "raised",
+    ]
+    with pytest.raises(SecurityError):
+        validate_exception_filters([""])
+
+
+def test_infer_adapter(tmp_path: Path):
+    assert infer_adapter(None, "pytest") == "debugpy"
+    assert infer_adapter(str(tmp_path / "script.py")) == "debugpy"
+    assert infer_adapter(str(tmp_path / "main.go")) == "delve"
+
+    shebang_py = tmp_path / "tool"
+    shebang_py.write_bytes(b"#!/usr/bin/env python3\nprint(1)\n")
+    assert infer_adapter(str(shebang_py)) == "debugpy"
+
+    elf_bin = tmp_path / "app_elf"
+    elf_bin.write_bytes(b"\x7fELF" + b"\x00" * 32)
+    assert infer_adapter(str(elf_bin)) == "lldb-dap"
+
+    macho_bin = tmp_path / "app_macho"
+    macho_bin.write_bytes(b"\xcf\xfa\xed\xfe" + b"\x00" * 32)
+    assert infer_adapter(str(macho_bin)) == "lldb-dap"
+
+    unknown = tmp_path / "data.txt"
+    unknown.write_text("just text\n", encoding="utf-8")
+    with pytest.raises(AdapterError, match="Could not infer"):
+        infer_adapter(str(unknown))
+    with pytest.raises(AdapterError, match="Cannot infer"):
+        infer_adapter(None, None)

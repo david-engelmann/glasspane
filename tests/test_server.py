@@ -15,6 +15,8 @@ async def test_mcp_tools_have_annotations_and_side_effect_warnings():
     expected_tools = {
         "debug_launch",
         "debug_set_breakpoint",
+        "debug_set_exception_breakpoints",
+        "debug_exception_info",
         "debug_remove_breakpoint",
         "debug_clear_breakpoints",
         "debug_list_breakpoints",
@@ -23,6 +25,8 @@ async def test_mcp_tools_have_annotations_and_side_effect_warnings():
         "debug_step_over",
         "debug_step_in",
         "debug_step_out",
+        "debug_inspect",
+        "debug_get_output",
         "debug_pause",
         "debug_evaluate",
         "debug_stack_trace",
@@ -32,6 +36,7 @@ async def test_mcp_tools_have_annotations_and_side_effect_warnings():
         "debug_terminate",
     }
     assert expected_tools.issubset(by_name.keys())
+    assert len(expected_tools) == 21
 
     for name in expected_tools:
         assert by_name[name].annotations is not None, f"missing annotations on {name}"
@@ -42,6 +47,9 @@ async def test_mcp_tools_have_annotations_and_side_effect_warnings():
     assert by_name["debug_stack_trace"].annotations.readOnlyHint is True  # type: ignore[union-attr]
     assert by_name["debug_scopes"].annotations.readOnlyHint is True  # type: ignore[union-attr]
     assert by_name["debug_variables"].annotations.readOnlyHint is True  # type: ignore[union-attr]
+    assert by_name["debug_inspect"].annotations.readOnlyHint is True  # type: ignore[union-attr]
+    assert by_name["debug_get_output"].annotations.readOnlyHint is True  # type: ignore[union-attr]
+    assert by_name["debug_exception_info"].annotations.readOnlyHint is True  # type: ignore[union-attr]
 
 
 async def test_server_returns_clean_errors_without_active_session():
@@ -49,8 +57,14 @@ async def test_server_returns_clean_errors_without_active_session():
     res = await server.debug_evaluate("1 + 1")
     assert res["error"] == "NoActiveSessionError"
 
+    res_out = await server.debug_get_output()
+    assert res_out["error"] == "NoActiveSessionError"
+
     res_bad_adapter = await server.debug_launch("/nonexistent.py", adapter="imaginary")
     assert res_bad_adapter["error"] == "AdapterError"
+
+    res_auto_fail = await server.debug_launch("/nonexistent.unknownext", adapter="auto")
+    assert res_auto_fail["error"] == "AdapterError"
 
     state = await server.resource_session_state()
     assert "no_session" in state

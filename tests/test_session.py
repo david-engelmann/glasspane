@@ -109,11 +109,13 @@ class _InMemoryAdapter(Adapter):
 
     async def launch(
         self,
-        program: str,
+        program: str | None,
         args: list[str] | None = None,
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         *,
+        module: str | None = None,
+        python_executable: str | None = None,
         stop_on_entry: bool = False,
         max_output_bytes: int = 1_048_576,
     ) -> AdapterSession:
@@ -425,3 +427,210 @@ async def test_continue_resets_stopped_state_and_restores_on_failure(tmp_path: P
         await session.cont()
     assert session.state == SESSION_STATE_PAUSED
     await session.close()
+
+
+async def test_compound_start_sets_breakpoints_and_exceptions_before_config_done(
+    tmp_path: Path,
+):
+    script = _make_target(tmp_path)
+    commands: list[str] = []
+    base = _standard_handler(
+        {
+            "stackTrace": {
+                "stackFrames": [
+                    {
+                        "id": 10,
+                        "name": "main",
+                        "line": 1,
+                        "column": 1,
+                        "source": {"path": str(script)},
+                    }
+                ]
+            },
+            "scopes": {"scopes": [{"name": "Locals", "variablesReference": 7}]},
+            "variables": {
+                "variables": [{"name": "x", "value": "1", "type": "int", "variablesReference": 0}]
+            },
+        }
+    )
+
+    def handler(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        cmd = msg["command"]
+        commands.append(cmd)
+        base(msg, transport)
+        if cmd == "configurationDone":
+            transport.send(
+                {
+                    "type": "event",
+                    "event": "stopped",
+                    "body": {"threadId": 1, "reason": "breakpoint"},
+                }
+            )
+
+    adapter = _InMemoryAdapter(handler)
+    session = DebugSession(adapter=adapter)
+    res = await session.start(
+        str(script),
+        breakpoints=[{"file": str(script), "line": 1, "hit_condition": "2"}],
+        exception_filters=["uncaught"],
+        wait_for_stop=True,
+        include_snapshot=True,
+    )
+    assert res["status"] == SESSION_STATE_PAUSED
+    assert commands.index("setBreakpoints") < commands.index("configurationDone")
+    assert commands.index("setExceptionBreakpoints") < commands.index("configurationDone")
+    assert res["exception_filters"] == ["uncaught"]
+    assert res["snapshot"]["locals"][0]["name"] == "x"
+    assert res["snapshot"]["source_snippet"] is not None
+    assert "→" in res["snapshot"]["source_snippet"]
+    await session.close()
+
+
+async def test_launch_error_fails_immediately_without_handshake_hang(tmp_path: Path):
+    def fail_launch(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        if msg["command"] == "launch":
+            transport.send(
+                {
+                    "type": "response",
+                    "request_seq": msg["seq"],
+                    "command": "launch",
+                    "success": False,
+                    "message": "build failed",
+                }
+            )
+            return
+        _standard_handler()(msg, transport)
+
+    adapter = _InMemoryAdapter(fail_launch)
+    session = DebugSession(adapter=adapter, request_timeout=10.0)
+    with pytest.raises(RuntimeError, match="build failed"):
+        await asyncio.wait_for(session.start(str(_make_target(tmp_path))), timeout=2.0)
+    assert session.state == SESSION_STATE_TERMINATED
+
+
+async def test_hit_condition_preserved_and_inspect_enforces_allowed_roots(tmp_path: Path):
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    prog = allowed / "app.py"
+    prog.write_text("x = 1\ny = 2\n", encoding="utf-8")
+    secret = outside / "secret.py"
+    secret.write_text("SECRET_TOKEN = 'hunter2'\n", encoding="utf-8")
+
+    recorded_bps: list[list[dict[str, Any]]] = []
+    base = _standard_handler(
+        {
+            "stackTrace": {
+                "stackFrames": [
+                    {
+                        "id": 1,
+                        "name": "secret_fn",
+                        "line": 1,
+                        "source": {"path": str(secret)},
+                    },
+                    {
+                        "id": 2,
+                        "name": "stdlib_frame",
+                        "line": 10,
+                        "presentationHint": "subtle",
+                        "source": {"path": str(secret)},
+                    },
+                ]
+            },
+            "scopes": {"scopes": [{"name": "Locals", "variablesReference": 3}]},
+            "variables": {"variables": []},
+        }
+    )
+
+    def handler(msg: dict[str, Any], transport: _MockDAPTransport) -> None:
+        if msg["command"] == "setBreakpoints":
+            recorded_bps.append(msg["arguments"]["breakpoints"])
+        base(msg, transport)
+
+    adapter = _InMemoryAdapter(handler)
+    session = DebugSession(adapter=adapter, policy=LaunchPolicy(allowed_roots=(allowed,)))
+    await session.start(str(prog))
+    assert adapter.transport is not None
+
+    await session.set_breakpoint(str(prog), 1, condition="x == 1", hit_condition="3")
+    await session.set_breakpoint(str(prog), 2)
+    assert recorded_bps[-1][0]["hitCondition"] == "3"
+    assert recorded_bps[-1][0]["condition"] == "x == 1"
+    await session.remove_breakpoint(str(prog), 2)
+    assert recorded_bps[-1] == [{"line": 1, "condition": "x == 1", "hitCondition": "3"}]
+
+    adapter.transport.send(
+        {"type": "event", "event": "stopped", "body": {"threadId": 1, "reason": "breakpoint"}}
+    )
+    await session.wait_for_stop(timeout_seconds=1.0)
+    snap = await session.inspect(include_subtle_frames=False)
+    assert snap["source_snippet"] is None
+    assert "outside allowed roots" in snap["source_note"]
+    assert "hunter2" not in json.dumps(snap)
+    assert len(snap["frames"]) == 1  # subtle frame filtered out
+
+    # Step over with wait + snapshot in one call
+    async def send_stop_after_next() -> None:
+        await asyncio.sleep(0.02)
+        assert adapter.transport is not None
+        adapter.transport.send(
+            {"type": "event", "event": "stopped", "body": {"threadId": 1, "reason": "step"}}
+        )
+
+    asyncio.create_task(send_stop_after_next())
+    stepped = await session.step_over(wait=True, include_snapshot=True)
+    assert stepped["status"] == SESSION_STATE_PAUSED
+    assert "snapshot" in stepped
+
+    # Output remains readable after termination
+    adapter.transport.send(
+        {
+            "type": "event",
+            "event": "output",
+            "body": {"category": "stdout", "output": "l1\nl2\nl3\n"},
+        }
+    )
+    await asyncio.sleep(0.02)
+    await session.close()
+    out = await session.get_output(stream="stdout", tail_lines=2)
+    assert out["stdout"] == "l2\nl3"
+    assert out["stdout_total_lines"] == 3
+
+
+async def test_close_cleans_up_adapter_temp_files(tmp_path: Path):
+    temp_bin = tmp_path / "dlv_temp_bin"
+    temp_bin.write_bytes(b"binary")
+
+    class _CleanupAdapter(_InMemoryAdapter):
+        async def launch(
+            self,
+            program: str | None,
+            args: list[str] | None = None,
+            cwd: str | None = None,
+            env: dict[str, str] | None = None,
+            *,
+            module: str | None = None,
+            python_executable: str | None = None,
+            stop_on_entry: bool = False,
+            max_output_bytes: int = 1_048_576,
+        ) -> AdapterSession:
+            sess = await super().launch(
+                program,
+                args=args,
+                cwd=cwd,
+                env=env,
+                module=module,
+                python_executable=python_executable,
+                stop_on_entry=stop_on_entry,
+                max_output_bytes=max_output_bytes,
+            )
+            sess.cleanup_paths.append(temp_bin)
+            return sess
+
+    adapter = _CleanupAdapter(_standard_handler())
+    session = DebugSession(adapter=adapter)
+    await session.start(str(_make_target(tmp_path)))
+    assert temp_bin.exists()
+    await session.close()
+    assert not temp_bin.exists()
